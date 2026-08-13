@@ -71,6 +71,12 @@
   /* ── MAIN CONTENT ── */
   .main-content{display:flex;flex-direction:column;flex:1;overflow:hidden;}
 
+  /* Flex children default to min-height:auto, which lets them grow past the
+     viewport instead of yielding to their own overflow-y:auto scroller —
+     since <body> is overflow:hidden, that grown content gets clipped with
+     no scrollbar. Force these view containers to actually shrink. */
+  #dashboardView, #mainContent, #certView, #auditView, #repairView { min-height:0; }
+
   /* ── GRID ── */
   .grid-wrapper{flex:1;overflow:auto;}
   .grid-wrapper::-webkit-scrollbar{width:8px;height:8px;}
@@ -305,7 +311,7 @@
   /* ════════════════════════════════
      CERTIFICATE TRACKER STYLES
   ════════════════════════════════ */
-  .cert-view{flex:1;overflow-y:auto;display:flex;flex-direction:column;background:var(--bg);}
+  .cert-view{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;background:var(--bg);}
   .cert-view::-webkit-scrollbar{width:6px;}
   .cert-view::-webkit-scrollbar-thumb{background:var(--steel);border-radius:3px;}
 
