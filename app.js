@@ -53,15 +53,18 @@ function switchView(view) {
   document.getElementById('navDash').className    = 'view-tab' + (view==='dashboard'    ? ' active' : '');
   document.getElementById('navFleet').className   = 'view-tab' + (view==='fleet'        ? ' active' : '');
   document.getElementById('navCerts').className   = 'view-tab' + (view==='certificates' ? ' active' : '');
+  document.getElementById('navAudit').className   = 'view-tab' + (view==='audit'        ? ' active' : '');
   document.getElementById('navRepairs').className = 'view-tab' + (view==='repairs'      ? ' active' : '');
   document.getElementById('dashboardView').style.display = view==='dashboard'    ? 'block' : 'none';
   document.getElementById('vesselTabs').style.display    = 'none';
   document.getElementById('mainContent').style.display   = view==='fleet'        ? 'flex'  : 'none';
   document.getElementById('certView').style.display      = view==='certificates' ? 'flex'  : 'none';
+  document.getElementById('auditView').style.display     = view==='audit'        ? 'flex'  : 'none';
   document.getElementById('repairView').style.display    = view==='repairs'      ? 'flex'  : 'none';
   if (view==='dashboard')    renderDashboard();
   else if (view==='fleet')   { renderSidebar(); renderContent(); }
   else if (view==='certificates') renderCertView();
+  else if (view==='audit')   renderAuditView();
   else if (view==='repairs') renderRepairView();
 }
 
@@ -568,6 +571,7 @@ function renderCurrentView() {
   if (currentView==='dashboard') renderDashboard();
   else if (currentView==='repairs') renderRepairView();
   else if (currentView==='certificates') renderCertView();
+  else if (currentView==='audit') renderAuditView();
   else { renderTabs(); renderContent(); }
   // Keep an open Task modal's Status Updates panel in sync with remote changes
   const modal = document.getElementById('taskModal');
@@ -1308,6 +1312,20 @@ function exportAsExcel() {
   wsCerts['!cols'] = [{wch:20},{wch:36},{wch:28},{wch:10},{wch:12},{wch:12},{wch:16},{wch:40}];
   XLSX.utils.book_append_sheet(wb, wsCerts, 'Certificates');
 
+  // ── Sheet 4: Audit Findings ──
+  const auditRows = [['Vessel Name','Audit Source','Finding / Observation','Category','Date Raised','Recommended Close-Out Evidence','Root Cause','Corrective Action','Responsible','Target Date','Status','Date Closed','Comments / Evidence of Closure']];
+  (state.auditFindings||[]).forEach(f => {
+    auditRows.push([
+      f.vesselName||'', f.source||'', f.findingText||'', f.category||'', f.dateRaised||'',
+      f.recommendedEvidence||'', f.rootCause||'', f.correctiveAction||'', f.responsible||'',
+      f.targetDate||'', AUDIT_STATUS_LABELS[calcAuditStatus(f).displayStatus]||f.status||'',
+      f.dateClosed||'', f.comments||''
+    ]);
+  });
+  const wsAudit = XLSX.utils.aoa_to_sheet(auditRows);
+  wsAudit['!cols'] = [{wch:20},{wch:22},{wch:40},{wch:20},{wch:12},{wch:40},{wch:30},{wch:30},{wch:20},{wch:12},{wch:16},{wch:12},{wch:40}];
+  XLSX.utils.book_append_sheet(wb, wsAudit, 'Audit Findings');
+
   XLSX.writeFile(wb, 'VesselTrack_Export_'+today+'.xlsx');
   closeModal('exportModal');
   showToast('📊 Excel export downloaded ✓');
@@ -1318,6 +1336,7 @@ function exportAsPDF() {
   const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
   const vessels = state.vessels||[];
   const certs = state.certificates||[];
+  const auditFindings = state.auditFindings||[];
 
   // Status/priority label helpers
   const SL = {notstarted:'Not Started',inprogress:'In Progress',complete:'Complete',onhold:'On Hold',atrisk:'At Risk'};
@@ -1353,6 +1372,10 @@ function exportAsPDF() {
     .b-compliant{background:#dcfce7;color:#15803d;}
     .b-window_open{background:#fef3c7;color:#b45309;}
     .b-overdue{background:#fee2e2;color:#dc2626;}
+    .b-open{background:#dbeafe;color:#1d4ed8;}
+    .b-cap_issued{background:#fef3c7;color:#b45309;}
+    .b-evidence_pending{background:#fef3c7;color:#b45309;}
+    .b-closed{background:#dcfce7;color:#15803d;}
     .b-high{color:#dc2626;font-weight:700;}
     .b-critical{color:#9f1239;font-weight:700;}
     .b-medium{color:#b45309;}
@@ -1366,7 +1389,7 @@ function exportAsPDF() {
   </style></head><body>`;
 
   // Header
-  html += `<h1>⚓ VesselTrack — Fleet Report</h1><div class="subtitle">Generated: ${today} &nbsp;·&nbsp; ${vessels.length} vessel${vessels.length!==1?'s':''} &nbsp;·&nbsp; ${certs.length} certificate${certs.length!==1?'s':''}</div>`;
+  html += `<h1>⚓ VesselTrack — Fleet Report</h1><div class="subtitle">Generated: ${today} &nbsp;·&nbsp; ${vessels.length} vessel${vessels.length!==1?'s':''} &nbsp;·&nbsp; ${certs.length} certificate${certs.length!==1?'s':''} &nbsp;·&nbsp; ${auditFindings.length} audit finding${auditFindings.length!==1?'s':''}</div>`;
 
   // KPIs
   const allTasks = vessels.flatMap(v=>v.tasks||[]);
@@ -1374,12 +1397,14 @@ function exportAsPDF() {
   const completeTasks = allTasks.filter(t=>t.status==='complete').length;
   const atRisk = allTasks.filter(t=>t.status==='atrisk').length;
   const overdueCerts = certs.filter(c=>calcCertWindows(c).status==='overdue').length;
+  const openFindings = auditFindings.filter(f=>calcAuditStatus(f).displayStatus!=='closed').length;
   html += `<div class="kpi-row">
     <div class="kpi"><div class="kpi-val">${vessels.length}</div><div class="kpi-lbl">Vessels</div></div>
     <div class="kpi"><div class="kpi-val">${totalTasks}</div><div class="kpi-lbl">Total Tasks</div></div>
     <div class="kpi"><div class="kpi-val">${completeTasks}</div><div class="kpi-lbl">Complete</div></div>
     <div class="kpi"><div class="kpi-val" style="color:${atRisk?'#dc2626':'#00a896'}">${atRisk}</div><div class="kpi-lbl">At Risk</div></div>
     <div class="kpi"><div class="kpi-val" style="color:${overdueCerts?'#dc2626':'#00a896'}">${overdueCerts}</div><div class="kpi-lbl">Certs Overdue</div></div>
+    <div class="kpi"><div class="kpi-val" style="color:${openFindings?'#dc2626':'#00a896'}">${openFindings}</div><div class="kpi-lbl">Findings Open</div></div>
   </div>`;
 
   // Vessels & Tasks
@@ -1411,6 +1436,18 @@ function exportAsPDF() {
     certs.forEach(c => {
       const st = calcCertWindows(c).status;
       html += `<tr><td>${c.vesselName||''}</td><td>${c.certName||''}</td><td>${c.issuingAuthority||''}</td><td>${CT[c.certType]||c.certType}</td><td>${c.issueDate||'—'}</td><td>${c.expiryDate||'—'}</td><td>${c.lastSurveyDate||'—'}</td><td><span class="badge b-${st}">${CL[st]||st}</span></td><td>${c.notes||''}</td></tr>`;
+    });
+    html += `</tbody></table>`;
+  }
+
+  // Audit Findings
+  html += `<div class="page-break"></div><h2>AUDIT FINDINGS</h2>`;
+  if (!auditFindings.length) { html += `<p style="color:#9ca3af;font-style:italic;">No audit findings recorded.</p>`; }
+  else {
+    html += `<table><thead><tr><th>Vessel</th><th>Finding / Observation</th><th>Source</th><th>Date Raised</th><th>Target Date</th><th>Status</th><th>Root Cause</th><th>Corrective Action</th><th>Comments</th></tr></thead><tbody>`;
+    auditFindings.forEach(f => {
+      const st = calcAuditStatus(f).displayStatus;
+      html += `<tr><td>${f.vesselName||''}</td><td>${f.findingText||''}</td><td>${f.source||''}</td><td>${f.dateRaised||'—'}</td><td>${f.targetDate||'—'}</td><td><span class="badge b-${st}">${AUDIT_STATUS_LABELS[st]||st}</span></td><td>${f.rootCause||''}</td><td>${f.correctiveAction||''}</td><td>${f.comments||''}</td></tr>`;
     });
     html += `</tbody></table>`;
   }
@@ -1640,7 +1677,7 @@ function escHtml(s){return(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').rep
 //  KEYBOARD
 // ══════════════════════════════════════════════════════
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){['vesselModal','taskModal','syncModal','emailModal','certModal','exportModal','importModal'].forEach(closeModal);closeRepairForm();}
+  if(e.key==='Escape'){['vesselModal','taskModal','syncModal','emailModal','certModal','auditModal','exportModal','importModal'].forEach(closeModal);closeRepairForm();}
   if((e.ctrlKey||e.metaKey)&&e.key==='n'&&!e.shiftKey){e.preventDefault();openTaskModal(null);}
   if((e.ctrlKey||e.metaKey)&&e.key==='s'){e.preventDefault();saveState();showToast('Saved ✓');}
 });
@@ -2052,7 +2089,7 @@ function populateCertFilterDropdowns() {
 // ── Status filter pills ───────────────────────────────
 function setCertStatusFilter(status) {
   certStatusFilter = status;
-  document.querySelectorAll('.cert-pill').forEach(p => {
+  document.querySelectorAll('#certView .cert-pill').forEach(p => {
     p.className = 'cert-pill';
     if (p.dataset.status === status) p.className = 'cert-pill active-' + status;
   });
@@ -2279,6 +2316,291 @@ function deleteCert(id) {
 }
 
 // switchView deferred — called after repair module initialises below
+
+// ══════════════════════════════════════════════════════
+//  AUDIT FINDINGS TRACKER — FULL MODULE
+// ══════════════════════════════════════════════════════
+
+/* ── Data Schema (stored in state.auditFindings) ──────
+  {
+    id:                   string  (uid)
+    vesselName:           string
+    source:                string  (e.g. "Internal Audit", "Port State Control (PSC)")
+    findingText:          string  (the observation / non-conformity)
+    dateRaised:           'YYYY-MM-DD'
+    category:             string
+    recommendedEvidence:  string  (free text — evidence needed to close)
+    rootCause:            string
+    correctiveAction:     string
+    responsible:          string
+    targetDate:           'YYYY-MM-DD'
+    status:               'open' | 'cap_issued' | 'evidence_pending' | 'closed'
+    dateClosed:           'YYYY-MM-DD' | ''
+    comments:             string  (response / evidence of closure)
+
+    COMPUTED (not stored — recalculated on every render):
+    displayStatus:  'open' | 'cap_issued' | 'evidence_pending' | 'overdue' | 'closed'
+    daysToTarget:   number | null  (negative = overdue)
+  }
+──────────────────────────────────────────────────────── */
+
+const STANDARD_AUDIT_EVIDENCE =
+`• Latest internal/external vessel audit report
+• NCR/Observation register showing findings and status
+• Corrective action tracker with evidence of closed items
+• Screenshot/export from company audit management system`;
+
+function insertStandardEvidence() {
+  const el = document.getElementById('aEvidence');
+  if (!el) return;
+  el.value = el.value.trim() ? (el.value.trim() + '\n' + STANDARD_AUDIT_EVIDENCE) : STANDARD_AUDIT_EVIDENCE;
+}
+
+const AUDIT_STATUS_LABELS = { open:'Open', cap_issued:'CAP Issued', evidence_pending:'Evidence Pending', overdue:'Overdue', closed:'Closed' };
+
+// ── Audit status filter state ──────────────────────────
+let auditStatusFilter = 'all';
+
+function initAuditState() {
+  if (!state.auditFindings) state.auditFindings = [];
+}
+
+// ── Compute display status / days-to-target ───────────
+function calcAuditStatus(f) {
+  if (f.status === 'closed') return { displayStatus: 'closed', daysToTarget: null };
+  let daysToTarget = null;
+  if (f.targetDate) {
+    const today = new Date(); today.setHours(0,0,0,0);
+    const target = new Date(f.targetDate + 'T00:00:00');
+    daysToTarget = Math.round((target - today) / 86400000);
+    if (daysToTarget < 0) return { displayStatus: 'overdue', daysToTarget };
+  }
+  return { displayStatus: f.status || 'open', daysToTarget };
+}
+
+// ── Render: full audit view ────────────────────────────
+function renderAuditView() {
+  initAuditState();
+  renderAuditKPIs();
+  populateAuditFilterDropdowns();
+  renderAuditTable();
+  updateAuditBadge();
+}
+
+function renderAuditKPIs() {
+  const findings = state.auditFindings || [];
+  const totals = { total: findings.length, open:0, inProgress:0, closed:0, overdue:0 };
+  findings.forEach(f => {
+    const { displayStatus } = calcAuditStatus(f);
+    if (displayStatus === 'closed') totals.closed++;
+    else if (displayStatus === 'overdue') { totals.overdue++; totals.inProgress++; }
+    else if (displayStatus === 'open') totals.open++;
+    else totals.inProgress++; // cap_issued / evidence_pending
+  });
+  document.getElementById('auditKpiBar').innerHTML = `
+    <div class="cert-kpi kpi-audit-total">
+      <div class="cert-kpi-icon"><svg viewBox="0 0 24 24"><path d="M19 3h-4.18C14.4 1.84 13.3 1 12 1c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM12 3c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 16H5V5h14v14z"/></svg></div>
+      <div class="cert-kpi-body"><div class="cert-kpi-val">${totals.total}</div><div class="cert-kpi-lbl">Total Findings</div></div>
+    </div>
+    <div class="cert-kpi kpi-audit-open">
+      <div class="cert-kpi-icon"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg></div>
+      <div class="cert-kpi-body"><div class="cert-kpi-val">${totals.open}</div><div class="cert-kpi-lbl">Open</div></div>
+    </div>
+    <div class="cert-kpi kpi-audit-progress">
+      <div class="cert-kpi-icon"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg></div>
+      <div class="cert-kpi-body"><div class="cert-kpi-val">${totals.inProgress}</div><div class="cert-kpi-lbl">CAP / In Progress</div></div>
+    </div>
+    <div class="cert-kpi kpi-audit-overdue">
+      <div class="cert-kpi-icon"><svg viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg></div>
+      <div class="cert-kpi-body"><div class="cert-kpi-val">${totals.overdue}</div><div class="cert-kpi-lbl">Overdue</div></div>
+    </div>
+    <div class="cert-kpi kpi-audit-closed">
+      <div class="cert-kpi-icon"><svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></div>
+      <div class="cert-kpi-body"><div class="cert-kpi-val">${totals.closed}</div><div class="cert-kpi-lbl">Closed</div></div>
+    </div>`;
+}
+
+function populateAuditFilterDropdowns() {
+  const findings = state.auditFindings || [];
+  const vessels = [...new Set(findings.map(f => f.vesselName).filter(Boolean))].sort();
+  const sources = [...new Set(findings.map(f => f.source).filter(Boolean))].sort();
+
+  const vSel = document.getElementById('auditVesselFilter');
+  const curV = vSel.value;
+  vSel.innerHTML = '<option value="all">All Vessels</option>' + vessels.map(v => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('');
+  vSel.value = vessels.includes(curV) ? curV : 'all';
+
+  const sSel = document.getElementById('auditSourceFilter');
+  const curS = sSel.value;
+  sSel.innerHTML = '<option value="all">All Sources</option>' + sources.map(s => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join('');
+  sSel.value = sources.includes(curS) ? curS : 'all';
+}
+
+function setAuditStatusFilter(status) {
+  auditStatusFilter = status;
+  document.querySelectorAll('#auditView .cert-pill').forEach(p => {
+    p.className = 'cert-pill';
+    if (p.dataset.status === status) p.className = 'cert-pill active-' + status;
+  });
+  renderAuditTable();
+}
+
+function renderAuditTable() {
+  const findings = state.auditFindings || [];
+  const vesselF  = document.getElementById('auditVesselFilter')?.value || 'all';
+  const sourceF  = document.getElementById('auditSourceFilter')?.value || 'all';
+  const searchQ  = (document.getElementById('auditSearch')?.value || '').trim().toLowerCase();
+
+  let rows = findings.map(f => ({ ...f, ...calcAuditStatus(f) }))
+    .filter(f => {
+      if (auditStatusFilter !== 'all' && f.displayStatus !== auditStatusFilter) return false;
+      if (vesselF !== 'all' && f.vesselName !== vesselF) return false;
+      if (sourceF !== 'all' && f.source !== sourceF) return false;
+      if (searchQ) {
+        const hay = [f.vesselName, f.findingText, f.source, f.category, f.comments].join(' ').toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    })
+    .sort((a,b) => (a.targetDate||'9999-99-99').localeCompare(b.targetDate||'9999-99-99'));
+
+  const tbody = document.getElementById('auditTableBody');
+  const empty = document.getElementById('auditEmpty');
+  document.getElementById('auditCountBadge').textContent = `${rows.length} record${rows.length!==1?'s':''}`;
+
+  if (!rows.length) { tbody.innerHTML = ''; empty.style.display = 'flex'; return; }
+  empty.style.display = 'none';
+
+  tbody.innerHTML = rows.map(f => {
+    let daysHtml = '—';
+    if (f.displayStatus === 'closed') {
+      daysHtml = `<span class="cert-days cert-days-compliant">closed</span>`;
+    } else if (f.daysToTarget !== null) {
+      if (f.daysToTarget < 0) daysHtml = `<span class="cert-days cert-days-overdue">${Math.abs(f.daysToTarget)}d overdue</span>`;
+      else daysHtml = `<span class="cert-days cert-days-window">${f.daysToTarget}d left</span>`;
+    }
+    return `<tr class="cert-row-${f.displayStatus}" data-id="${f.id}">
+      <td>${escHtml(f.vesselName||'—')}</td>
+      <td style="max-width:320px;white-space:normal;line-height:1.4;">${escHtml(f.findingText||'—')}</td>
+      <td><span style="font-size:10px;background:var(--surface2);padding:2px 7px;border-radius:10px;border:1px solid var(--border);white-space:nowrap;">${escHtml(f.source||'—')}</span></td>
+      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;">${f.dateRaised||'—'}</td>
+      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;">${f.targetDate||'—'}</td>
+      <td><span class="cert-badge cert-badge-${f.displayStatus}">${AUDIT_STATUS_LABELS[f.displayStatus]||f.displayStatus}</span></td>
+      <td>${daysHtml}</td>
+      <td>
+        <div style="display:flex;gap:6px;justify-content:center;">
+          <button class="icon-btn" onclick="openAuditModal('${f.id}')" title="Edit">
+            <svg viewBox="0 0 24 24" style="width:15px;height:15px;fill:currentColor;"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+          </button>
+          <button class="icon-btn delete" onclick="deleteAuditFinding('${f.id}')" title="Delete">
+            <svg viewBox="0 0 24 24" style="width:15px;height:15px;fill:currentColor;"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+          </button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function openAuditModal(id) {
+  const vNames = new Set((state.vessels||[]).map(v=>v.name));
+  (state.auditFindings||[]).forEach(f=>{ if (f.vesselName) vNames.add(f.vesselName); });
+  document.getElementById('auditVesselList').innerHTML = [...vNames].filter(Boolean).map(n=>`<option value="${escHtml(n)}"></option>`).join('');
+
+  const f = id ? (state.auditFindings||[]).find(x=>x.id===id) : null;
+  document.getElementById('auditModalTitle').textContent = f ? 'Edit Audit Finding' : 'Add Audit Finding';
+  document.getElementById('auditDeleteBtn').style.display = f ? 'inline-flex' : 'none';
+  document.getElementById('aEditId').value = f?.id || '';
+
+  document.getElementById('aVessel').value           = f?.vesselName || '';
+  document.getElementById('aSource').value           = f?.source || '';
+  document.getElementById('aFinding').value          = f?.findingText || '';
+  document.getElementById('aDateRaised').value       = f?.dateRaised || '';
+  document.getElementById('aCategory').value         = f?.category || '';
+  document.getElementById('aEvidence').value         = f?.recommendedEvidence || '';
+  document.getElementById('aRootCause').value        = f?.rootCause || '';
+  document.getElementById('aCorrectiveAction').value = f?.correctiveAction || '';
+  document.getElementById('aResponsible').value      = f?.responsible || '';
+  document.getElementById('aTargetDate').value       = f?.targetDate || '';
+  document.getElementById('aStatus').value           = f?.status || 'open';
+  document.getElementById('aDateClosed').value       = f?.dateClosed || '';
+  document.getElementById('aComments').value         = f?.comments || '';
+
+  toggleAuditClosedDate();
+  openModal('auditModal');
+}
+
+function toggleAuditClosedDate() {
+  const status = document.getElementById('aStatus').value;
+  const grp = document.getElementById('aDateClosedGroup');
+  grp.style.display = status === 'closed' ? 'block' : 'none';
+  if (status === 'closed' && !document.getElementById('aDateClosed').value) {
+    document.getElementById('aDateClosed').value = new Date().toISOString().slice(0,10);
+  }
+}
+
+function deleteAuditFromModal() {
+  const id = document.getElementById('aEditId').value;
+  if (id) { deleteAuditFinding(id); closeModal('auditModal'); }
+}
+
+// ── Save audit finding ─────────────────────────────────
+function saveAuditFinding() {
+  const vessel  = document.getElementById('aVessel').value.trim();
+  const source  = document.getElementById('aSource').value.trim();
+  const finding = document.getElementById('aFinding').value.trim();
+  if (!vessel || !source || !finding) { showToast('Vessel, Audit Source & Finding/Observation are required.'); return; }
+  if (!state.auditFindings) state.auditFindings = [];
+
+  const status = document.getElementById('aStatus').value;
+  const editId = document.getElementById('aEditId').value;
+  const record = {
+    id: editId || uid(),
+    vesselName:          vessel,
+    source,
+    findingText:         finding,
+    dateRaised:          document.getElementById('aDateRaised').value,
+    category:            document.getElementById('aCategory').value,
+    recommendedEvidence: document.getElementById('aEvidence').value.trim(),
+    rootCause:           document.getElementById('aRootCause').value.trim(),
+    correctiveAction:    document.getElementById('aCorrectiveAction').value.trim(),
+    responsible:         document.getElementById('aResponsible').value.trim(),
+    targetDate:          document.getElementById('aTargetDate').value,
+    status,
+    dateClosed:          status === 'closed' ? (document.getElementById('aDateClosed').value || new Date().toISOString().slice(0,10)) : '',
+    comments:            document.getElementById('aComments').value.trim()
+  };
+
+  if (editId) {
+    const idx = state.auditFindings.findIndex(f=>f.id===editId);
+    if (idx >= 0) state.auditFindings[idx] = record; else state.auditFindings.push(record);
+  } else {
+    state.auditFindings.push(record);
+  }
+
+  saveState();
+  closeModal('auditModal');
+  renderAuditView();
+  showToast(editId ? 'Audit finding updated ✓' : 'Audit finding added ✓');
+}
+
+// ── Delete audit finding ───────────────────────────────
+function deleteAuditFinding(id) {
+  if (!confirm('Delete this audit finding record?')) return;
+  state.auditFindings = (state.auditFindings||[]).filter(f=>f.id!==id);
+  saveState();
+  renderAuditView();
+  showToast('Audit finding deleted');
+}
+
+// ── Nav badge: count of not-yet-closed findings ────────
+function updateAuditBadge() {
+  const findings = state.auditFindings || [];
+  const openCount = findings.filter(f => calcAuditStatus(f).displayStatus !== 'closed').length;
+  const badge = document.getElementById('auditBadge');
+  if (!badge) return;
+  if (openCount > 0) { badge.textContent = openCount; badge.style.display = 'inline-flex'; }
+  else badge.style.display = 'none';
+}
 
 // ══════════════════════════════════════════════════════
 //  VESSEL REPAIR REQUEST MODULE
@@ -3099,6 +3421,10 @@ if (db) initRepairsListener();
 // ── Update badge on init ──
 updateRepairBadge();
 
+// ── Init audit findings state + nav badge ──
+initAuditState();
+updateAuditBadge();
+
 // ── Initial view ── (must come AFTER repair module is fully defined)
 switchView('dashboard');
 
@@ -3107,6 +3433,7 @@ setInterval(()=>{
   if(currentView==='dashboard') renderDashboard();
   checkOverdueAlerts();
   updateRepairBadge();
+  updateAuditBadge();
 }, 5*60*1000);
 
 // ── Expose form open for "Submit New Request" from topbar if needed ──

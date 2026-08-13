@@ -402,6 +402,32 @@
   /* Overdue pulse on row */
   .cert-row-overdue td:first-child{box-shadow:inset 3px 0 0 var(--red);}
   .cert-row-window_open td:first-child{box-shadow:inset 3px 0 0 var(--amber);}
+  .cert-row-open td:first-child{box-shadow:inset 3px 0 0 var(--blue);}
+  .cert-row-cap_issued td:first-child{box-shadow:inset 3px 0 0 var(--amber);}
+  .cert-row-evidence_pending td:first-child{box-shadow:inset 3px 0 0 var(--amber);}
+  .cert-row-closed td:first-child{box-shadow:inset 3px 0 0 var(--green);}
+
+  /* ── Audit Findings — status modifiers (reuse cert-* components) ── */
+  .cert-pill.active-open{border-color:var(--blue);background:rgba(37,99,235,.1);color:var(--blue);}
+  .cert-pill.active-cap_issued{border-color:var(--amber);background:rgba(217,119,6,.1);color:var(--amber);}
+  .cert-pill.active-evidence_pending{border-color:var(--amber);background:rgba(217,119,6,.1);color:var(--amber);}
+  .cert-pill.active-closed{border-color:var(--green);background:rgba(22,163,74,.1);color:var(--green);}
+
+  .cert-badge-open{background:rgba(37,99,235,.1);color:var(--blue);border:1px solid rgba(37,99,235,.25);}
+  .cert-badge-cap_issued{background:rgba(217,119,6,.12);color:var(--amber);border:1px solid rgba(217,119,6,.3);}
+  .cert-badge-evidence_pending{background:rgba(217,119,6,.12);color:var(--amber);border:1px solid rgba(217,119,6,.3);}
+  .cert-badge-closed{background:rgba(22,163,74,.1);color:var(--green);border:1px solid rgba(22,163,74,.25);}
+
+  .kpi-audit-total .cert-kpi-icon{background:rgba(0,168,150,.1);color:var(--teal);}
+  .kpi-audit-total .cert-kpi-val{color:var(--teal);}
+  .kpi-audit-open .cert-kpi-icon{background:rgba(37,99,235,.1);color:var(--blue);}
+  .kpi-audit-open .cert-kpi-val{color:var(--blue);}
+  .kpi-audit-progress .cert-kpi-icon{background:rgba(217,119,6,.1);color:var(--amber);}
+  .kpi-audit-progress .cert-kpi-val{color:var(--amber);}
+  .kpi-audit-overdue .cert-kpi-icon{background:rgba(220,38,38,.1);color:var(--red);}
+  .kpi-audit-overdue .cert-kpi-val{color:var(--red);}
+  .kpi-audit-closed .cert-kpi-icon{background:rgba(22,163,74,.1);color:var(--green);}
+  .kpi-audit-closed .cert-kpi-val{color:var(--green);}
 
   /* Export/Import choice buttons */
   .export-choice-btn{display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:8px;border:1px solid var(--border);background:white;cursor:pointer;font-family:var(--font-body,'DM Sans',sans-serif);text-align:left;transition:all .15s;width:100%;}
