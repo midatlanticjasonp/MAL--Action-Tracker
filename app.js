@@ -55,17 +55,22 @@ function switchView(view) {
   document.getElementById('navCerts').className   = 'view-tab' + (view==='certificates' ? ' active' : '');
   document.getElementById('navAudit').className   = 'view-tab' + (view==='audit'        ? ' active' : '');
   document.getElementById('navRepairs').className = 'view-tab' + (view==='repairs'      ? ' active' : '');
+  const navCompleted = document.getElementById('navCompleted');
+  if (navCompleted) navCompleted.className = 'view-tab' + (view==='completed' ? ' active' : '');
   document.getElementById('dashboardView').style.display = view==='dashboard'    ? 'block' : 'none';
   document.getElementById('vesselTabs').style.display    = 'none';
   document.getElementById('mainContent').style.display   = view==='fleet'        ? 'flex'  : 'none';
   document.getElementById('certView').style.display      = view==='certificates' ? 'flex'  : 'none';
   document.getElementById('auditView').style.display     = view==='audit'        ? 'flex'  : 'none';
   document.getElementById('repairView').style.display    = view==='repairs'      ? 'flex'  : 'none';
+  const completedViewEl = document.getElementById('completedView');
+  if (completedViewEl) completedViewEl.style.display = view==='completed' ? 'flex' : 'none';
   if (view==='dashboard')    renderDashboard();
   else if (view==='fleet')   { renderSidebar(); renderContent(); }
   else if (view==='certificates') renderCertView();
   else if (view==='audit')   renderAuditView();
   else if (view==='repairs') renderRepairView();
+  else if (view==='completed') renderCompletedView();
 }
 
 // ══════════════════════════════════════════════════════
@@ -653,35 +658,30 @@ function setFleetSubView(v) {
   // Re-render just the content area without rebuilding the header/stats
   const gw  = document.getElementById('ganttWrap');
   const tw  = document.getElementById('tableWrap');
+  const cw  = document.getElementById('completedWrap');
   const addR= document.getElementById('addRowBtn');
   const tBtn= document.getElementById('viewToggleTable');
   const gBtn= document.getElementById('viewToggleGantt');
+  const cBtn= document.getElementById('viewToggleCompleted');
   const zGrp= document.getElementById('ganttZoomGroup');
   const srch= document.getElementById('fleetSearchBox');
   const eaBtn= document.getElementById('expandAllBtn');
   const caBtn= document.getElementById('collapseAllBtn');
-  if (!gw || !tw) { renderContent(); return; }
-  if (v === 'gantt') {
-    gw.style.display = 'flex';
-    tw.style.display = 'none';
-    if (addR) addR.style.display = 'none';
-    if (zGrp) zGrp.style.display = 'flex';
-    if (srch) srch.style.display = 'none';
-    if (eaBtn) eaBtn.style.display = 'none';
-    if (caBtn) caBtn.style.display = 'none';
-    renderGantt();
-  } else {
-    gw.style.display = 'none';
-    tw.style.display = 'flex';
-    if (addR) addR.style.display = 'flex';
-    if (zGrp) zGrp.style.display = 'none';
-    if (srch) srch.style.display = 'flex';
-    if (eaBtn) eaBtn.style.display = '';
-    if (caBtn) caBtn.style.display = '';
-    renderTasks();
-  }
+  if (!gw || !tw || !cw) { renderContent(); return; }
+  gw.style.display = v==='gantt'     ? 'flex' : 'none';
+  tw.style.display = v==='table'     ? 'flex' : 'none';
+  cw.style.display = v==='completed' ? 'flex' : 'none';
+  if (addR) addR.style.display = v==='table' ? 'flex' : 'none';
+  if (zGrp) zGrp.style.display = v==='gantt' ? 'flex' : 'none';
+  if (srch) srch.style.display = v==='table' ? 'flex' : 'none';
+  if (eaBtn) eaBtn.style.display = v==='table' ? '' : 'none';
+  if (caBtn) caBtn.style.display = v==='table' ? '' : 'none';
+  if (v === 'gantt') renderGantt();
+  else if (v === 'completed') renderCompletedTasks();
+  else renderTasks();
   if (tBtn) tBtn.className = 'gantt-toggle-btn' + (v==='table'?' active':'');
   if (gBtn) gBtn.className = 'gantt-toggle-btn' + (v==='gantt'?' active':'');
+  if (cBtn) cBtn.className = 'gantt-toggle-btn' + (v==='completed'?' active':'');
 }
 
 function ganttZoom(delta) {
@@ -708,6 +708,8 @@ function renderContent() {
   const risk=allTasks.filter(t=>t.status==='atrisk').length;
   const avgPct=parentTasks.length?Math.round(parentTasks.reduce((s,t)=>s+(+t.pct||0),0)/parentTasks.length):0;
   const isGantt = fleetSubView === 'gantt';
+  const isCompleted = fleetSubView === 'completed';
+  const isTable = !isGantt && !isCompleted;
   detail.innerHTML=`
     <div class="vessel-header">
       <div class="vessel-icon"><svg viewBox="0 0 24 24"><path d="M3 17l5-10 4 7 3-5 6 8H3zm0 2h18v2H3v-2z"/></svg></div>
@@ -737,19 +739,22 @@ function renderContent() {
       <div class="toolbar-sep"></div>
       <!-- View toggle -->
       <div class="gantt-toolbar-group">
-        <button id="viewToggleTable" class="gantt-toggle-btn${!isGantt?' active':''}" onclick="setFleetSubView('table')">
+        <button id="viewToggleTable" class="gantt-toggle-btn${isTable?' active':''}" onclick="setFleetSubView('table')">
           <svg viewBox="0 0 24 24"><path d="M3 9h14V7H3v2zm0 4h14v-2H3v2zm0 4h14v-2H3v2zm16 0h2v-2h-2v2zm0-10v2h2V7h-2zm0 6h2v-2h-2v2z"/></svg>Table
         </button>
         <button id="viewToggleGantt" class="gantt-toggle-btn${isGantt?' active':''}" onclick="setFleetSubView('gantt')">
           <svg viewBox="0 0 24 24"><path d="M3 5v14h2V5H3zm4 7h6v2H7v-2zm0-4h10v2H7V8zm0 8h4v2H7v-2z"/></svg>Gantt
         </button>
+        <button id="viewToggleCompleted" class="gantt-toggle-btn${isCompleted?' active':''}" onclick="setFleetSubView('completed')">
+          <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>Completed${done?`<span class="gantt-toggle-count">${done}</span>`:''}
+        </button>
       </div>
       <div class="toolbar-sep"></div>
-      <div class="toolbar-group" id="expandAllBtn" style="display:${isGantt?'none':''}">
+      <div class="toolbar-group" id="expandAllBtn" style="display:${isTable?'':'none'}">
         <button class="btn btn-ghost" onclick="expandAll()">Expand All</button>
         <button class="btn btn-ghost" id="collapseAllBtn" onclick="collapseAll()">Collapse All</button>
       </div>
-      <!-- Gantt zoom (hidden in table mode) -->
+      <!-- Gantt zoom (hidden outside gantt mode) -->
       <div class="gantt-zoom-group" id="ganttZoomGroup" style="display:${isGantt?'flex':'none'}">
         <span style="font-size:11px;color:var(--text-dim);margin-right:2px;">Zoom</span>
         <button class="gantt-zoom-btn" onclick="ganttZoom(-7)" title="Zoom out">−</button>
@@ -760,14 +765,14 @@ function renderContent() {
       <button class="btn btn-ghost" onclick="openEditVesselModal()">
         <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>Edit Vessel
       </button>
-      <div class="search-box" id="fleetSearchBox" style="margin-left:auto;display:${isGantt?'none':'flex'}">
+      <div class="search-box" id="fleetSearchBox" style="margin-left:auto;display:${isTable?'flex':'none'}">
         <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.5 6.5 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
         <input type="text" placeholder="Search tasks…" oninput="filterTasks(this.value)"/>
       </div>
-      ${isGantt?'<div style="margin-left:auto;"></div>':''}
+      ${!isTable?'<div style="margin-left:auto;"></div>':''}
     </div>
     <!-- TABLE VIEW -->
-    <div id="tableWrap" style="display:${isGantt?'none':'flex'};flex-direction:column;flex:1;overflow:hidden;">
+    <div id="tableWrap" style="display:${isTable?'flex':'none'};flex-direction:column;flex:1;overflow:hidden;">
       <div class="grid-wrapper">
         <table><thead><tr>
           <th style="width:36px;"></th>
@@ -789,9 +794,24 @@ function renderContent() {
       </div>
     </div>
     <!-- GANTT VIEW -->
-    <div id="ganttWrap" style="display:${isGantt?'flex':'none'};flex:1;overflow:hidden;flex-direction:column;"></div>`;
+    <div id="ganttWrap" style="display:${isGantt?'flex':'none'};flex:1;overflow:hidden;flex-direction:column;"></div>
+    <!-- COMPLETED VIEW (this vessel only) -->
+    <div id="completedWrap" style="display:${isCompleted?'flex':'none'};flex-direction:column;flex:1;overflow:hidden;">
+      <div class="grid-wrapper">
+        <table><thead><tr>
+          <th style="width:36px;"></th>
+          <th class="col-task">Task Name</th>
+          <th class="col-assign">Assigned To</th>
+          <th class="col-priority">Priority</th>
+          <th style="width:120px;font-family:var(--font-mono,'DM Mono',monospace);font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:var(--text-dim);">Completed</th>
+          <th class="col-notes">Notes</th>
+          <th class="col-actions">Actions</th>
+        </tr></thead><tbody id="completedTaskBody"></tbody></table>
+      </div>
+    </div>`;
 
   if (isGantt) renderGantt();
+  else if (isCompleted) renderCompletedTasks();
   else renderTasks();
 }
 
@@ -994,8 +1014,12 @@ function ganttFitToday() {
 function renderTasks(filter) {
   const vessel=getActiveVessel(); if(!vessel) return;
   const tasks=vessel.tasks||[], body=document.getElementById('taskBody'); if(!body) return;
-  const parents=tasks.filter(t=>!t.parentId);
-  const childMap={}; tasks.filter(t=>t.parentId).forEach(t=>{if(!childMap[t.parentId])childMap[t.parentId]=[];childMap[t.parentId].push(t);});
+  // Completed tasks are hidden here and shown in the "Completed" tab/view instead,
+  // to keep the main table decluttered. (A complete parent implies all its
+  // children are complete too — see updateParentFromSubtasks — so it's safe to
+  // drop parent rows wholesale while only dropping individually-completed children.)
+  const parents=tasks.filter(t=>!t.parentId && t.status!=='complete');
+  const childMap={}; tasks.filter(t=>t.parentId && t.status!=='complete').forEach(t=>{if(!childMap[t.parentId])childMap[t.parentId]=[];childMap[t.parentId].push(t);});
   let rowNum=0, html='';
   parents.forEach(p=>{
     if(filter&&!matchFilter(p,filter)){const kids=childMap[p.id]||[];if(!kids.some(k=>matchFilter(k,filter)))return;}
@@ -1046,6 +1070,195 @@ function buildTaskRow(t,rowNum,isSub,childCount,isCollapsed){
 }
 
 function isOverdue(t){if(!t.endDate||t.status==='complete')return false;return new Date(t.endDate)<new Date();}
+
+function fmtCompletedDate(iso){
+  if(!iso) return '—';
+  const d=new Date(iso);
+  if(isNaN(d)) return '—';
+  return d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});
+}
+
+// ══════════════════════════════════════════════════════
+//  COMPLETED TASKS — per-vessel tab (declutters main table)
+// ══════════════════════════════════════════════════════
+function renderCompletedTasks(){
+  const vessel=getActiveVessel(); if(!vessel) return;
+  const body=document.getElementById('completedTaskBody'); if(!body) return;
+  const tasks=(vessel.tasks||[]).filter(t=>t.status==='complete')
+    .sort((a,b)=>new Date(b.completedAt||0)-new Date(a.completedAt||0));
+  if(!tasks.length){
+    body.innerHTML=`<tr><td colspan="7"><div class="empty-state"><svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><h3>No completed tasks yet</h3><p>Completed tasks will show up here</p></div></td></tr>`;
+    return;
+  }
+  const pIcon={low:'▼',medium:'■',high:'▲',critical:'⚑'};
+  body.innerHTML=tasks.map(t=>`<tr data-id="${t.id}">
+    <td style="width:36px;text-align:center;"><input type="checkbox" class="row-checkbox" checked onchange="toggleCheck('${t.id}',this)"></td>
+    <td class="col-task-cell"><div class="task-cell"><span class="task-name" style="text-decoration:line-through;color:var(--text-dim);">${escHtml(t.name||'Untitled')}</span></div></td>
+    <td><span>${escHtml(t.assignee||'—')}</span></td>
+    <td><span class="priority priority-${t.priority||'low'}">${pIcon[t.priority||'low']} ${(t.priority||'Low').charAt(0).toUpperCase()+(t.priority||'low').slice(1)}</span></td>
+    <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:12px;">${fmtCompletedDate(t.completedAt)}</td>
+    <td style="color:var(--text-sec);font-size:12px;white-space:pre-wrap;">${escHtml(t.notes||'')}</td>
+    <td><div class="row-actions">
+      <button class="icon-btn" onclick="restoreTask('${t.id}')" title="Restore to active"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
+      <button class="icon-btn" onclick="openEditTaskModal('${t.id}')" title="Edit"><svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>
+      <button class="icon-btn delete" onclick="deleteTask('${t.id}')" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
+    </div></td>
+  </tr>`).join('');
+}
+
+function restoreTask(id){
+  const vessel=getActiveVessel(); if(!vessel) return;
+  const t=vessel.tasks.find(x=>x.id===id); if(!t) return;
+  t.status='inprogress'; t.completedAt=null;
+  if(t.parentId) updateParentFromSubtasks(t.parentId);
+  saveState(); renderCompletedTasks(); renderStats(); refreshCompletedPanels();
+  showToast('Task restored to active ↩');
+}
+
+// Refreshes whichever completed views are currently mounted, without forcing a full re-render.
+function refreshCompletedPanels(){
+  updateCompletedBadge();
+  if (typeof currentView !== 'undefined' && currentView === 'fleet' && typeof fleetSubView !== 'undefined' && fleetSubView === 'completed' && document.getElementById('completedTaskBody')) {
+    renderCompletedTasks();
+  }
+  if (typeof currentView !== 'undefined' && currentView === 'completed' && document.getElementById('completedTableBody')) {
+    renderCompletedTable();
+  }
+}
+
+// ══════════════════════════════════════════════════════
+//  COMPLETED TASKS — global view (all vessels)
+// ══════════════════════════════════════════════════════
+function getAllCompletedTasks(){
+  const out=[];
+  (state.vessels||[]).forEach(v=>{
+    (v.tasks||[]).filter(t=>t.status==='complete').forEach(t=>out.push({task:t, vesselId:v.id, vesselName:v.name}));
+  });
+  return out;
+}
+
+function updateCompletedBadge(){
+  const badge=document.getElementById('completedBadge');
+  if(!badge) return;
+  const n=getAllCompletedTasks().length;
+  if(n>0){ badge.textContent=n; badge.style.display='inline-flex'; }
+  else{ badge.style.display='none'; }
+}
+
+let completedViewFilter = { vessel: 'all', search: '' };
+
+function renderCompletedView(){
+  renderCompletedKPIs();
+  const sel=document.getElementById('completedVesselFilter');
+  if(sel){
+    const cur=sel.value;
+    sel.innerHTML='<option value="all">All Vessels</option>'+state.vessels.map(v=>`<option value="${v.id}">${escHtml(v.name)}</option>`).join('');
+    sel.value = state.vessels.some(v=>v.id===cur) ? cur : 'all';
+  }
+  renderCompletedTable();
+}
+
+function renderCompletedKPIs(){
+  const strip=document.getElementById('completedKpiStrip'); if(!strip) return;
+  const all=getAllCompletedTasks();
+  const now=new Date();
+  const startOfWeek=new Date(now); startOfWeek.setDate(now.getDate()-now.getDay()); startOfWeek.setHours(0,0,0,0);
+  const startOfMonth=new Date(now.getFullYear(), now.getMonth(), 1);
+  const thisWeek=all.filter(x=>x.task.completedAt && new Date(x.task.completedAt)>=startOfWeek).length;
+  const thisMonth=all.filter(x=>x.task.completedAt && new Date(x.task.completedAt)>=startOfMonth).length;
+  const vesselsWithCompletions=new Set(all.map(x=>x.vesselId)).size;
+  strip.innerHTML=`
+    <div class="repair-kpi rkpi-teal"><div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></div><div class="repair-kpi-body"><div class="repair-kpi-val">${all.length}</div><div class="repair-kpi-lbl">Total Completed</div></div></div>
+    <div class="repair-kpi rkpi-blue"><div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M19 3h-1V1h-2v2H8V1H6v2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H5V8h14v13z"/></svg></div><div class="repair-kpi-body"><div class="repair-kpi-val">${thisWeek}</div><div class="repair-kpi-lbl">Completed This Week</div></div></div>
+    <div class="repair-kpi rkpi-gray"><div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M19 3h-1V1h-2v2H8V1H6v2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H5V8h14v13z"/></svg></div><div class="repair-kpi-body"><div class="repair-kpi-val">${thisMonth}</div><div class="repair-kpi-lbl">Completed This Month</div></div></div>
+    <div class="repair-kpi rkpi-amber"><div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M3 17l5-10 4 7 3-5 6 8H3zm0 2h18v2H3v-2z"/></svg></div><div class="repair-kpi-body"><div class="repair-kpi-val">${vesselsWithCompletions}</div><div class="repair-kpi-lbl">Vessels w/ Completions</div></div></div>`;
+}
+
+function renderCompletedTable(){
+  const body=document.getElementById('completedTableBody'); if(!body) return;
+  const vesselSel=document.getElementById('completedVesselFilter');
+  const searchInp=document.getElementById('completedSearchInput');
+  const vesselFilter = vesselSel ? vesselSel.value : 'all';
+  const search = (searchInp ? searchInp.value : '').toLowerCase();
+  let rows=getAllCompletedTasks();
+  if(vesselFilter!=='all') rows=rows.filter(x=>x.vesselId===vesselFilter);
+  if(search) rows=rows.filter(x=>(x.task.name||'').toLowerCase().includes(search)||(x.task.assignee||'').toLowerCase().includes(search)||(x.vesselName||'').toLowerCase().includes(search));
+  rows.sort((a,b)=>new Date(b.task.completedAt||0)-new Date(a.task.completedAt||0));
+  if(!rows.length){
+    body.innerHTML=`<tr><td colspan="7"><div class="empty-state"><svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><h3>No completed tasks</h3><p>${search||vesselFilter!=='all'?'Try different filters':'Completed tasks across your fleet will show up here'}</p></div></td></tr>`;
+    return;
+  }
+  const pIcon={low:'▼',medium:'■',high:'▲',critical:'⚑'};
+  body.innerHTML=rows.map(({task:t,vesselId,vesselName})=>`<tr data-id="${t.id}">
+    <td style="width:36px;text-align:center;"><input type="checkbox" class="row-checkbox" checked onchange="toggleCompletedCheckFromGlobal('${vesselId}','${t.id}',this)"></td>
+    <td class="col-task-cell"><div class="task-cell"><span class="task-name" style="text-decoration:line-through;color:var(--text-dim);">${escHtml(t.name||'Untitled')}</span></div></td>
+    <td>${escHtml(vesselName||'—')}</td>
+    <td>${escHtml(t.assignee||'—')}</td>
+    <td><span class="priority priority-${t.priority||'low'}">${pIcon[t.priority||'low']} ${(t.priority||'Low').charAt(0).toUpperCase()+(t.priority||'low').slice(1)}</span></td>
+    <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:12px;">${fmtCompletedDate(t.completedAt)}</td>
+    <td><div class="row-actions">
+      <button class="icon-btn" onclick="viewCompletedTaskInFleet('${vesselId}','${t.id}')" title="Open in Fleet View"><svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8a3 3 0 100 6 3 3 0 000-6z"/></svg></button>
+      <button class="icon-btn" onclick="restoreCompletedTask('${vesselId}','${t.id}')" title="Restore to active"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
+      <button class="icon-btn delete" onclick="deleteCompletedTask('${vesselId}','${t.id}')" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
+    </div></td>
+  </tr>`).join('');
+}
+
+function toggleCompletedCheckFromGlobal(vesselId,taskId,el){
+  const vessel=state.vessels.find(v=>v.id===vesselId); if(!vessel) return;
+  const t=vessel.tasks.find(x=>x.id===taskId); if(!t) return;
+  if(!el.checked){ t.status='notstarted'; t.pct=0; t.completedAt=null; if(t.parentId) recalcParentFor(vessel,t.parentId); }
+  saveState(); renderCompletedTable(); renderCompletedKPIs(); updateCompletedBadge();
+  if(currentView==='fleet' && vessel.id===state.activeVesselId){ renderTasks(); renderStats(); }
+}
+
+function restoreCompletedTask(vesselId,taskId){
+  const vessel=state.vessels.find(v=>v.id===vesselId); if(!vessel) return;
+  const t=vessel.tasks.find(x=>x.id===taskId); if(!t) return;
+  t.status='inprogress'; t.completedAt=null;
+  if(t.parentId) recalcParentFor(vessel,t.parentId);
+  saveState(); renderCompletedTable(); renderCompletedKPIs(); updateCompletedBadge();
+  if(currentView==='fleet' && vessel.id===state.activeVesselId){ renderTasks(); renderStats(); }
+  showToast('Task restored to active ↩');
+}
+
+function deleteCompletedTask(vesselId,taskId){
+  if(!confirm('Delete this task and all subtasks?')) return;
+  const vessel=state.vessels.find(v=>v.id===vesselId); if(!vessel) return;
+  const parentId=vessel.tasks.find(t=>t.id===taskId)?.parentId;
+  vessel.tasks=vessel.tasks.filter(t=>t.id!==taskId&&t.parentId!==taskId);
+  if(parentId) recalcParentFor(vessel,parentId);
+  saveState(); renderCompletedTable(); renderCompletedKPIs(); updateCompletedBadge();
+  if(currentView==='fleet' && vessel.id===state.activeVesselId){ renderTasks(); renderStats(); }
+  showToast('Task deleted');
+}
+
+// updateParentFromSubtasks operates on the active vessel only; this variant lets the
+// global Completed view update a parent's rollup on a vessel that may not be active.
+function recalcParentFor(vessel,parentId){
+  if(!parentId) return;
+  const parent=vessel.tasks.find(t=>t.id===parentId); if(!parent) return;
+  const subs=vessel.tasks.filter(t=>t.parentId===parentId);
+  if(!subs.length) return;
+  const avgPct=Math.round(subs.reduce((s,t)=>s+(+t.pct||0),0)/subs.length);
+  parent.pct=avgPct;
+  const allDone=subs.every(t=>t.status==='complete');
+  const anyInProgress=subs.some(t=>t.status==='inprogress'||t.pct>0);
+  const anyAtRisk=subs.some(t=>t.status==='atrisk');
+  if(allDone && avgPct===100){ if(parent.status!=='complete') parent.completedAt=new Date().toISOString(); parent.status='complete'; }
+  else if(anyAtRisk) parent.status='atrisk';
+  else if(anyInProgress && parent.status==='notstarted') parent.status='inprogress';
+  else if(avgPct===0 && parent.status==='complete'){ parent.status='notstarted'; parent.completedAt=null; }
+}
+
+function viewCompletedTaskInFleet(vesselId,taskId){
+  state.activeVesselId=vesselId;
+  saveState();
+  switchView('fleet');
+  fleetSubView='table';
+  renderContent();
+  setTimeout(()=>openEditTaskModal(taskId),0);
+}
 
 // ══════════════════════════════════════════════════════
 //  VESSEL CRUD
@@ -1110,21 +1323,24 @@ function saveTask(){
   if(!vessel.tasks) vessel.tasks=[];
   const editId=document.getElementById('tEditId').value;
   const parentId=document.getElementById('tParentId').value;
-  const prevEmail = editId ? vessel.tasks.find(t=>t.id===editId)?.assigneeEmail : null;
-  const prevAssignee = editId ? vessel.tasks.find(t=>t.id===editId)?.assignee : null;
+  const prevTask = editId ? vessel.tasks.find(t=>t.id===editId) : null;
+  const prevEmail = prevTask?.assigneeEmail || null;
+  const prevAssignee = prevTask?.assignee || null;
+  const newStatus = document.getElementById('tStatus').value;
   const data={
     name, assignee:document.getElementById('tAssign').value.trim(),
     assigneeEmail:document.getElementById('tAssignEmail').value.trim(),
-    status:document.getElementById('tStatus').value, priority:document.getElementById('tPriority').value,
+    status:newStatus, priority:document.getElementById('tPriority').value,
     pct:+document.getElementById('tPct').value||0,
     startDate:document.getElementById('tStart').value, endDate:document.getElementById('tEnd').value,
     notes:document.getElementById('tNotes').value.trim(), parentId:parentId||null,
-    recurring: parentId ? false : !!document.getElementById('tRecurring').checked
+    recurring: parentId ? false : !!document.getElementById('tRecurring').checked,
+    completedAt: newStatus==='complete' ? (prevTask && prevTask.status==='complete' && prevTask.completedAt ? prevTask.completedAt : new Date().toISOString()) : null
   };
   if(editId){const t=vessel.tasks.find(x=>x.id===editId);if(t)Object.assign(t,data);}
   else{vessel.tasks.push({id:uid(),...data,collapsed:false});}
   if(data.parentId) updateParentFromSubtasks(data.parentId);
-  saveState(); closeModal('taskModal'); renderTasks(); renderStats();
+  saveState(); closeModal('taskModal'); renderTasks(); renderStats(); refreshCompletedPanels();
   showToast('Task saved ✓');
 
   // Email triggers
@@ -1143,7 +1359,7 @@ function deleteTask(taskId){
   const parentId=vessel.tasks.find(t=>t.id===taskId)?.parentId;
   vessel.tasks=vessel.tasks.filter(t=>t.id!==taskId&&t.parentId!==taskId);
   if(parentId) updateParentFromSubtasks(parentId);
-  saveState(); renderTasks(); renderStats(); showToast('Task deleted');
+  saveState(); renderTasks(); renderStats(); refreshCompletedPanels(); showToast('Task deleted');
 }
 
 function toggleTask(id){const vessel=getActiveVessel();if(!vessel)return;const t=vessel.tasks.find(x=>x.id===id);if(!t)return;t.collapsed=!t.collapsed;saveState();renderTasks();}
@@ -1188,9 +1404,11 @@ function cycleStatus(taskId){
   t.status=order[(order.indexOf(t.status||'notstarted')+1)%order.length];
   if(t.status==='complete') t.pct=100;
   if(t.status==='notstarted') t.pct=0;
+  if(t.status==='complete' && prevStatus!=='complete') t.completedAt=new Date().toISOString();
+  if(t.status!=='complete') t.completedAt=null;
   if(t.parentId) updateParentFromSubtasks(t.parentId);
   if(t.status==='complete' && prevStatus!=='complete') spawnNextRecurring(t, vessel);
-  saveState(); renderTasks(); renderStats();
+  saveState(); renderTasks(); renderStats(); refreshCompletedPanels();
   if(emailConfig.enabled && emailConfig.alertStatus && t.assigneeEmail && t.status!==prevStatus){
     sendTaskEmail('Status Update', t, vessel);
   }
@@ -1200,10 +1418,10 @@ function toggleCheck(id,el){
   const vessel=getActiveVessel();if(!vessel)return;
   const t=vessel.tasks.find(x=>x.id===id);if(!t)return;
   const wasComplete = t.status==='complete';
-  if(el.checked){t.status='complete';t.pct=100;}else{t.status='notstarted';t.pct=0;}
+  if(el.checked){t.status='complete';t.pct=100;t.completedAt=new Date().toISOString();}else{t.status='notstarted';t.pct=0;t.completedAt=null;}
   if(t.parentId)updateParentFromSubtasks(t.parentId);
   if(el.checked && !wasComplete) spawnNextRecurring(t, vessel);
-  saveState();renderTasks();renderStats();
+  saveState();renderTasks();renderStats();refreshCompletedPanels();
 }
 
 function cyclePriority(id){const o=['low','medium','high','critical'];const vessel=getActiveVessel();if(!vessel)return;const t=vessel.tasks.find(x=>x.id===id);if(!t)return;t.priority=o[(o.indexOf(t.priority||'low')+1)%o.length];saveState();renderTasks();}
@@ -3425,6 +3643,9 @@ updateRepairBadge();
 initAuditState();
 updateAuditBadge();
 
+// ── Update completed-tasks badge on init ──
+updateCompletedBadge();
+
 // ── Initial view ── (must come AFTER repair module is fully defined)
 switchView('dashboard');
 
@@ -3434,6 +3655,7 @@ setInterval(()=>{
   checkOverdueAlerts();
   updateRepairBadge();
   updateAuditBadge();
+  updateCompletedBadge();
 }, 5*60*1000);
 
 // ── Expose form open for "Submit New Request" from topbar if needed ──

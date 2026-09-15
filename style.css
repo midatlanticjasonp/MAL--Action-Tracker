@@ -686,6 +686,11 @@
   /* New-request glow badge on nav tab */
   .tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--red);color:white;font-size:10px;font-weight:700;margin-left:2px;animation:pulse-badge 2s ease-in-out infinite;}
   @keyframes pulse-badge{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.4);}50%{box-shadow:0 0 0 5px rgba(220,38,38,0);}}
+  /* Completed count badge — informational, not urgent, so no pulse */
+  .tab-badge.badge-teal{background:var(--teal);animation:none;}
+  /* Small inline count pill inside the fleet Table/Gantt/Completed toggle */
+  .gantt-toggle-count{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:rgba(0,168,150,.15);color:var(--teal);font-size:9px;font-weight:700;margin-left:2px;}
+  .gantt-toggle-btn.active .gantt-toggle-count{background:var(--teal);color:white;}
 
   /* Toast variant — repair (amber left border) */
   .toast.toast-repair{border-left-color:var(--amber);}
