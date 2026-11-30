@@ -7,6 +7,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+<script src="vt-auth.js"></script>
 <style>
 :root {
   --bg:#f0f4f8; --surface:#ffffff; --surface2:#eef1f6; --steel:#dde3ec;
@@ -328,15 +330,23 @@ let db = null, dbRef = null, entries = {}, editingKey = null;
 
 function initFirebase() {
   try {
-    const app = firebase.initializeApp(FIREBASE_CONFIG, 'suppliers_' + Date.now());
+    // Fixed app name so the sign-in session persists across reloads.
+    const app = firebase.initializeApp(FIREBASE_CONFIG, 'vt_suppliers');
     db = firebase.database(app);
     dbRef = db.ref(DB_PATH);
-    dbRef.on('value', snap => {
-      entries = snap.val() || {};
-      renderTable();
-      updateStats();
-      setConn(true);
-    }, () => setConn(false));
+    // Office sign-in required — the database rules refuse unauthenticated reads.
+    VTAuth.mount({
+      app, db, role: 'office', appName: 'the Supplier & Technician Database',
+      onReady: () => {
+        dbRef.on('value', snap => {
+          entries = snap.val() || {};
+          renderTable();
+          updateStats();
+          setConn(true);
+        }, () => setConn(false));
+      },
+      onSignedOut: () => { dbRef.off(); setConn(false); }
+    });
   } catch(e) { console.error(e); setConn(false); }
 }
 

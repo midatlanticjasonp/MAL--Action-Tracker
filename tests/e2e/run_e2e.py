@@ -1,0 +1,282 @@
+# End-to-end test of the repair workflow in a real browser, against an in-memory
+# Firebase stand-in (tests/e2e/fake-firebase.js). No network or real project needed.
+#   pip install playwright openpyxl && playwright install chromium
+#   python tests/e2e/run_e2e.py
+import json, subprocess, time, sys, os
+from playwright.sync_api import sync_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
+FAKE = open(os.path.join(HERE, 'fake-firebase.js')).read()
+BASE = 'http://127.0.0.1:8765'
+OUT = os.path.join(HERE, 'out')
+os.makedirs(OUT, exist_ok=True)
+
+srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8765', '--bind', '127.0.0.1'], cwd=ROOT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+
+ROOM = 'MAL-Fleet-Tracker'
+SEED = {
+  'users': {
+    'office1': {'role': 'office', 'name': 'Jason P'},
+    'v_endeavor': {'role': 'vessel', 'vessel': 'MV Endeavor'},
+  },
+  'vesseltrack': {ROOM: {
+    '_ts': 1, 'vessels': [{'id': 'vE', 'name': 'MV Endeavor', 'status': 'active', 'tasks': []},
+                          {'id': 'vM', 'name': 'MV Mariner', 'status': 'active', 'tasks': []}],
+    # v1 data: a repair that only ever existed in the office blob
+    'repairRequests': [{'id': 'blobonly1', 'vessel': 'MV Mariner', 'item': 'Old office-only item', 'description': 'x',
+                        'priority': 'low', 'status': 'pending', 'submittedAt': 1700000000000, 'officer': 'Bosun'}]
+  }},
+  'fleet_repairs': {
+    'r1': {'id': 'r1', 'vessel': 'MV Endeavor', 'department': 'Engine', 'item': 'Fuel pump #2', 'description': 'Leaking seal',
+           'priority': 'high', 'safetyRisk': True, 'officer': '2/E Smith', 'status': 'pending', 'submittedAt': 1764500000000,
+           'trackingId': 'REP-2611-TEST1'},
+    'r2': {'id': 'r2', 'vessel': 'MV Endeavor', 'department': 'Deck', 'item': 'Mooring winch brake', 'description': 'Brake slipping',
+           'priority': 'medium', 'officer': 'C/O', 'status': 'approved', 'submittedAt': 1764400000000,
+           'convertedAssignee': 'Bosun Lee'},
+    'r3': {'id': 'r3', 'vessel': 'MV Mariner', 'item': 'Galley fan', 'description': 'Noisy', 'priority': 'low',
+           'officer': 'Cook', 'status': 'archived', 'closedAt': 1764000000000, 'submittedAt': 1763000000000},
+  }
+}
+ACCOUNTS = {'jason@mal.test': {'uid': 'office1', 'password': 'office-pass'},
+            'mv-endeavor@vessels.vesseltrack.app': {'uid': 'v_endeavor', 'password': 'ship-pass'}}
+
+results = []
+def check(name, cond, detail=''):
+    results.append((name, bool(cond)))
+    print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else '  ' + str(detail)))
+
+with sync_playwright() as p:
+    chrome = os.environ.get('CHROME_PATH')
+    browser = p.chromium.launch(executable_path=chrome, args=['--no-sandbox']) if chrome else p.chromium.launch()
+    ctx = browser.new_context(viewport={'width': 1500, 'height': 950})
+    def route(r):
+        url = r.request.url
+        if 'firebase-auth-compat' in url and r.request.frame.url.endswith('index.html'):
+            return r.fulfill(body=FAKE, content_type='application/javascript')
+        if 'firebase-app-compat' in url:
+            return r.fulfill(body=FAKE, content_type='application/javascript')
+        if 'gstatic.com' in url or 'fonts.g' in url:
+            return r.fulfill(body='', content_type='application/javascript')
+        return r.continue_()
+    ctx.route('**/*', route)
+    page = ctx.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('dialog', lambda d: d.accept())
+
+    page.goto(BASE + '/404.html')
+    page.evaluate('([db, acc]) => { localStorage.clear(); localStorage.setItem("__fakedb_v1", JSON.stringify(db)); localStorage.setItem("__fake_accounts", JSON.stringify(acc)); }', [SEED, ACCOUNTS])
+
+    # ── OFFICE: sign-in gate ──
+    page.goto(BASE + '/index.html')
+    page.wait_for_selector('#vtAuthOverlay:not(.hidden)')
+    check('sign-in overlay blocks the app before login', page.is_visible('#vtAuthOverlay'))
+    page.fill('#vtAuthEmail', 'jason@mal.test'); page.fill('#vtAuthPass', 'wrong'); page.click('#vtAuthBtn')
+    page.wait_for_selector('#vtAuthErr.show')
+    check('wrong password rejected', 'Incorrect' in page.inner_text('#vtAuthErr'))
+    page.fill('#vtAuthPass', 'office-pass'); page.click('#vtAuthBtn')
+    page.wait_for_selector('#vtAuthOverlay.hidden', state='attached')
+    page.wait_for_timeout(600)
+    check('user chip shows signed-in name', page.inner_text('#userChipName') == 'Jason P')
+
+    db = lambda path: page.evaluate('p => window.__fake.get(p)', path)
+    check('migration: legacy archived → closed + archived', db('fleet_repairs/r3/status') == 'closed' and db('fleet_repairs/r3/archived') is True)
+    check('migration: blob-only request imported to fleet_repairs', (db('fleet_repairs/blobonly1') or {}).get('item') == 'Old office-only item')
+    check('migration: blob no longer holds repairs', db('vesseltrack/' + ROOM + '/repairRequests') is None)
+    check('migration: legacy assignee upgraded', (db('fleet_repairs/r2/assignee') or {}).get('name') == 'Bosun Lee')
+    check('migration: legacy tracking IDs persisted', bool(db('fleet_repairs/r2/trackingId')))
+    check('migration flag set', bool(db('vesseltrack/' + ROOM + '/_migrations/repairs_v2/completedAt')))
+
+    page.evaluate("switchView('repairs')"); page.wait_for_timeout(300)
+    act = lambda rid, to: page.evaluate('([r,t]) => repairDoAction(r,t)', [rid, to])
+    st = lambda rid: db('fleet_repairs/' + rid + '/status')
+    tasks = lambda: (db('vesseltrack/' + ROOM + '/vessels/0/tasks') or [])
+
+    # ── Approve flow: cancel leaves it pending (old bug) ──
+    page.click("tr:has-text('REP-2611-TEST1') button.ract-approve")
+    page.wait_for_selector('#taskModal.open')
+    check('approve opens task modal with banner', page.is_visible('#repairApprovalBanner'))
+    page.click("#taskModal button:has-text('Cancel')"); page.wait_for_timeout(300)
+    check('cancelling approval leaves request Pending (was: Approved with no task)', st('r1') == 'pending')
+
+    page.click("tr:has-text('REP-2611-TEST1') button.ract-approve"); page.wait_for_selector('#taskModal.open')
+    page.fill('#tAssign', 'Chief Eng Brown'); page.fill('#tAssignEmail', 'ce@mal.test'); page.fill('#tEnd', '2026-12-10')
+    page.click("#taskModal button:has-text('Save Task')"); page.wait_for_timeout(500)
+    r1 = db('fleet_repairs/r1')
+    check('approve + save → Approved', r1['status'] == 'approved')
+    check('linked to the exact new task', r1.get('convertedTaskId') and any(t['id'] == r1['convertedTaskId'] for t in tasks()))
+    check('owner + due date copied to repair', r1['assignee']['name'] == 'Chief Eng Brown' and r1['dueDate'] == '2026-12-10')
+    h = list(r1['history'].values())
+    check('approval recorded with actor + uid', any(x['type'] == 'status' and x['to'] == 'approved' and x['actor'] == 'Jason P' and x['uid'] == 'office1' for x in h))
+    task_id = r1['convertedTaskId']
+
+    # ── Issue 1: Approved → On Hold needs category + reason ──
+    act('r1', 'hold'); page.wait_for_selector('#repairCommentModal.open')
+    page.click('#rcmConfirm'); page.wait_for_timeout(150)
+    check('hold refuses without category', 'category' in page.inner_text('#rcmErr') and st('r1') == 'approved')
+    page.select_option('#rcmHoldCat', 'parts'); page.click('#rcmConfirm'); page.wait_for_timeout(150)
+    check('hold refuses without reason', 'reason' in page.inner_text('#rcmErr').lower() and st('r1') == 'approved')
+    page.fill('#rcmReason', 'Seal kit on backorder, ETA 5 Dec'); page.click('#rcmConfirm'); page.wait_for_timeout(400)
+    r1 = db('fleet_repairs/r1')
+    check('Approved → On Hold works', r1['status'] == 'hold' and r1['holdCategory'] == 'parts')
+    check('linked task followed to On Hold', next(t for t in tasks() if t['id'] == task_id)['status'] == 'onhold')
+    page.screenshot(path=OUT + '/01_hold.png')
+
+    # ── Revert to Pending (reason) then re-approve without duplicating the task ──
+    act('r1', 'pending'); page.wait_for_selector('#repairCommentModal.open')
+    page.fill('#rcmReason', 'Scope needs re-review by superintendent'); page.click('#rcmConfirm'); page.wait_for_timeout(300)
+    check('On Hold → Pending (revert) works', st('r1') == 'pending' and db('fleet_repairs/r1/holdCategory') is None)
+    n_tasks = len(tasks())
+    act('r1', 'approved'); page.wait_for_timeout(400)
+    check('re-approve reuses existing task (no duplicate)', st('r1') == 'approved' and len(tasks()) == n_tasks and not page.is_visible('#taskModal.open'))
+
+    # ── Issue 2: reassign after approval ──
+    page.evaluate("openRepairEditModal('r1')"); page.wait_for_selector('#repairEditModal.open')
+    page.fill('#reAssignName', 'Mike Torres'); page.select_option('#reAssignType', 'contractor')
+    page.fill('#reAssignCompany', 'ACME Marine Services'); page.fill('#reAssignEmail', 'mike@acme.test')
+    page.fill('#reDue', '2026-12-20'); page.select_option('#rePriority', 'critical')
+    page.fill('#reParts', 'Seal kit P/N 123-456 x1'); page.fill('#reReason', 'C/E on leave — contractor attending')
+    page.click("#repairEditModal button:has-text('Save Changes')"); page.wait_for_timeout(400)
+    r1 = db('fleet_repairs/r1'); t = next(t for t in tasks() if t['id'] == task_id)
+    check('reassigned to contractor after approval', r1['assignee'] == {'name': 'Mike Torres', 'type': 'contractor', 'company': 'ACME Marine Services', 'email': 'mike@acme.test'})
+    check('Issue 3: due date / priority / parts editable post-approval', r1['dueDate'] == '2026-12-20' and r1['priority'] == 'critical' and r1['partsRequired'].startswith('Seal'))
+    check('edits pushed to linked task', t['assignee'] == 'Mike Torres' and t['endDate'] == '2026-12-20' and t['priority'] == 'critical')
+    edit = [x for x in db('fleet_repairs/r1/history').values() if x['type'] == 'edit']
+    check('edit logged field-by-field with reason', edit and 'assignee' in edit[-1]['changes'] and edit[-1]['reason'].startswith('C/E'))
+
+    # ── Task → repair sync from Fleet View ──
+    page.evaluate("switchView('fleet')"); page.evaluate("state.activeVesselId='vE'; renderSidebar(); renderContent();")
+    page.evaluate(f"openEditTaskModal('{task_id}')"); page.wait_for_selector('#taskModal.open')
+    check('task modal shows linked-repair note', page.is_visible('.linked-repair-note'))
+    page.select_option('#tStatus', 'onhold'); page.click("#taskModal button:has-text('Save Task')")
+    page.wait_for_selector('#repairCommentModal.open')
+    page.click("#repairCommentModal button:has-text('Cancel')"); page.wait_for_timeout(300)
+    check('cancelling reason undoes the task change', next(t for t in tasks() if t['id'] == task_id)['status'] == 'notstarted' and st('r1') == 'approved')
+    page.evaluate(f"openEditTaskModal('{task_id}')"); page.select_option('#tStatus', 'inprogress'); page.click("#taskModal button:has-text('Save Task')")
+    page.wait_for_timeout(400)
+    check('task In Progress → repair In Progress (no reason needed)', st('r1') == 'in_progress')
+    hist = list(db('fleet_repairs/r1/history').values())
+    check('task-driven change tagged in audit', any(x.get('source') == 'task' and x.get('to') == 'in_progress' for x in hist))
+    page.evaluate(f"toggleCheck('{task_id}', {{checked:true}})"); page.wait_for_timeout(400)
+    check('ticking task complete → repair Completed', st('r1') == 'completed')
+
+    # ── progress note + retract ──
+    page.evaluate("switchView('repairs')"); page.evaluate("_openRepairDetailIds.add('r1'); renderRepairTable()")
+    page.fill('#su-input-r1', 'Seal replaced, pressure test OK'); page.click("#rdetail-r1 button:has-text('+ Add Update')"); page.wait_for_timeout(300)
+    page.fill('#su-input-r1', 'Wrong entry'); page.click("#rdetail-r1 button:has-text('+ Add Update')"); page.wait_for_timeout(300)
+    upd = db('fleet_repairs/r1/statusUpdates'); wrong = [k for k, v in upd.items() if v['text'] == 'Wrong entry'][0]
+    page.evaluate(f"retractStatusUpdate('r1','{wrong}')"); page.fill('#rcmReason', 'Logged against wrong job'); page.click('#rcmConfirm'); page.wait_for_timeout(300)
+    upd = db('fleet_repairs/r1/statusUpdates')
+    check('progress note retracted, not deleted', upd[wrong].get('retracted', {}).get('reason') == 'Logged against wrong job' and len(upd) == 2)
+
+    # ── Verify & close, then reopen ──
+    act('r1', 'closed'); page.wait_for_selector('#serviceTicketOverlay.open')
+    wd = page.input_value('#st-workDone')
+    check('ticket pre-fills work log without retracted entry', 'Seal replaced' in wd and 'Wrong entry' not in wd)
+    check('supervisor pre-filled with signed-in user', page.input_value('#st-supervisorName') == 'Jason P')
+    page.click("#serviceTicketOverlay button:has-text('Verify')"); page.wait_for_timeout(400)
+    r1 = db('fleet_repairs/r1')
+    check('Completed → Closed via service ticket', r1['status'] == 'closed' and r1['closedBySupervisor'] == 'Jason P' and r1.get('closedAt'))
+    act('r1', 'in_progress'); page.wait_for_selector('#repairCommentModal.open'); page.fill('#rcmReason', 'Leak returned after 2 days'); page.click('#rcmConfirm'); page.wait_for_timeout(300)
+    r1 = db('fleet_repairs/r1')
+    check('Closed → reopened (reason) clears closedAt', r1['status'] == 'in_progress' and 'closedAt' not in r1)
+    check('cannot jump In Progress → Closed directly', page.evaluate("transitionRepair('r1','closed')") is False and st('r1') == 'in_progress')
+
+    # ── Cancel + archive (no delete) ──
+    act('r2', 'cancelled'); page.wait_for_selector('#repairCommentModal.open'); page.fill('#rcmReason', 'Duplicate of REP-2611-TEST1'); page.click('#rcmConfirm'); page.wait_for_timeout(300)
+    page.evaluate("repairSetArchived('r2', true)"); page.wait_for_timeout(300)
+    check('cancel with reason, then archive', st('r2') == 'cancelled' and db('fleet_repairs/r2/archived') is True and db('fleet_repairs/r2/cancelReason').startswith('Duplicate'))
+
+    # ── Failed write is surfaced (simulated rules rejection) ──
+    page.evaluate("window.__fakeDeny = /fleet_repairs\\/blobonly1/"); act('blobonly1', 'cancelled')
+    page.fill('#rcmReason', 'x'); page.click('#rcmConfirm'); page.wait_for_timeout(300)
+    check('rejected write shows an error toast', 'NOT saved' in page.inner_text('#toast'))
+    check('rejected write rolled back on screen', page.evaluate("getRepair('blobonly1').status") == 'pending')
+    page.evaluate("window.__fakeDeny = null")
+
+    # ── Excel export includes audit trail ──
+    with page.expect_download() as dl:
+        page.evaluate("generateRepairReport()")
+    path = OUT + '/report.xlsx'; dl.value.save_as(path)
+    import openpyxl
+    wb = openpyxl.load_workbook(path)
+    check('report has Audit Trail sheet with entries', 'Audit Trail' in wb.sheetnames and wb['Audit Trail'].max_row > 10)
+
+    # screenshots for review
+    page.evaluate("setRepairFilter('status','all',document.querySelector('#repairStatusPills .repair-pill:nth-child(2)'))")
+    page.evaluate("_openRepairDetailIds.clear(); _openRepairDetailIds.add('r1'); renderRepairTable()")
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT + '/02_repairs_table.png', full_page=False)
+    page.locator('#rdetail-r1').screenshot(path=OUT + '/03_detail_audit.png')
+    act('r1', 'hold'); page.wait_for_selector('#repairCommentModal.open'); page.select_option('#rcmHoldCat', 'vendor')
+    page.fill('#rcmReason', 'Waiting for ACME technician availability'); page.wait_for_timeout(200)
+    page.locator('#repairCommentModal .modal').screenshot(path=OUT + '/04_reason_modal.png')
+    page.click("#repairCommentModal button:has-text('Cancel')")
+    page.evaluate("openRepairEditModal('r1')"); page.wait_for_timeout(200)
+    page.locator('#repairEditModal .modal').screenshot(path=OUT + '/05_edit_modal.png')
+    page.click("#repairEditModal button:has-text('Cancel')")
+    office_errors = list(errors)
+
+    # ── VESSEL PORTAL ──
+    errors.clear()
+    vp = ctx.new_page(); vp.on('pageerror', lambda e: errors.append(str(e))); vp.on('dialog', lambda d: d.accept())
+    vp.goto(BASE + '/vesselrepair.html')
+    vp.wait_for_selector('#lockOverlay:not(.hidden)')
+    vp.select_option('#lockVesselSelect', 'MV Endeavor'); vp.fill('#lockPinInput', 'nope'); vp.click('#lockBtn'); vp.wait_for_timeout(300)
+    check('vessel: wrong password rejected', 'Incorrect' in vp.inner_text('#lockError'))
+    vp.fill('#lockPinInput', 'ship-pass'); vp.click('#lockBtn'); vp.wait_for_timeout(700)
+    check('vessel: signed in and locked to its vessel', vp.input_value('#rfVessel') == 'MV Endeavor' and vp.is_disabled('#rfVessel'))
+    vdb = lambda path: vp.evaluate('p => window.__fake.get(p)', path)
+    def fill_form(item):
+        vp.select_option('#rfDept', 'Engine'); vp.fill('#rfItem', item); vp.fill('#rfDesc', 'Test description'); vp.fill('#rfOfficer', '3/E Kim')
+    fill_form('Bilge alarm sensor'); vp.click('#submitBtn'); vp.wait_for_timeout(500)
+    recs = [r for r in (vdb('fleet_repairs') or {}).values() if r.get('item') == 'Bilge alarm sensor']
+    check('vessel: request created with tracking ID + create history', recs and recs[0]['trackingId'].startswith('REP-') and any(h['type'] == 'create' for h in recs[0]['history'].values()))
+    check('vessel: receipt shows tracking ID', recs and recs[0]['trackingId'] in vp.inner_text('#successRef'))
+
+    # offline submit → queued → flushed on reconnect
+    vp.evaluate("resetForm(); window.__fake.setOnline(false)"); vp.wait_for_timeout(200)
+    fill_form('Offline item'); vp.click('#submitBtn'); vp.wait_for_timeout(300)
+    queued = vp.evaluate("JSON.parse(localStorage.getItem('vt_repair_queue_v2')||'[]').length")
+    check('vessel: offline submission queued on device', queued == 1 and not any(r.get('item') == 'Offline item' for r in (vdb('fleet_repairs') or {}).values()))
+    vp.evaluate("window.__fake.setOnline(true)"); vp.wait_for_timeout(700)
+    check('vessel: queue flushed on reconnect', any(r.get('item') == 'Offline item' for r in (vdb('fleet_repairs') or {}).values())
+          and vp.evaluate("JSON.parse(localStorage.getItem('vt_repair_queue_v2')||'[]').length") == 0)
+
+    # status tab: r1 in progress (from office) → crew completes it
+    vp.evaluate("switchPortalTab('status')"); vp.wait_for_timeout(500)
+    cards = vp.inner_text('#requestListWrap')
+    check('vessel: sees In Progress status + contractor owner', 'in progress' in cards.lower() and 'Mike Torres' in cards)
+    check('vessel: does not see other vessels\' requests', 'Galley fan' not in cards and 'Old office-only' not in cards)
+    vp.click(".request-card:has-text('Fuel pump #2') .close-report-btn"); vp.wait_for_selector('#crmOverlay.open')
+    vp.fill('#crmWorkDone', 'Fitted new seal kit; ran pump 2h, no leaks'); vp.fill('#crmClosedBy', '2/E Smith'); vp.fill('#crmPartsUsed', 'Seal kit 123-456')
+    vp.click('#crmConfirmBtn'); vp.wait_for_timeout(500)
+    r1 = vdb('fleet_repairs/r1')
+    check('vessel: completion → Completed (not Closed)', r1['status'] == 'completed' and r1['completedBy'] == '2/E Smith' and r1.get('completedFromVessel'))
+    check('vessel: completion logged in audit trail', any(h.get('source') == 'vessel' and h.get('to') == 'completed' for h in r1['history'].values()))
+    vp.wait_for_timeout(300)
+    vp.screenshot(path=OUT + '/06_vessel_status.png', full_page=True)
+    vessel_errors = list(errors)
+
+    # office sees the vessel completion live
+    page.bring_to_front(); page.wait_for_timeout(800)
+    check('office: vessel completion arrives live (child_changed)', page.evaluate("getRepair('r1').status") == 'completed')
+
+    sp = ctx.new_page(); sp_err = []; sp.on('pageerror', lambda e: sp_err.append(str(e)))
+    sp.goto(BASE + '/suppliers.html'); sp.wait_for_timeout(400)
+    gate = sp.is_visible('#vtAuthOverlay')
+    sp.fill('#vtAuthEmail', 'mv-endeavor@vessels.vesseltrack.app'); sp.fill('#vtAuthPass', 'ship-pass'); sp.click('#vtAuthBtn'); sp.wait_for_timeout(500)
+    check('suppliers: vessel account refused (office only)', sp.is_visible('#vtAuthOverlay') and 'office' in sp.inner_text('#vtAuthErr'))
+    sp.fill('#vtAuthEmail', 'jason@mal.test'); sp.fill('#vtAuthPass', 'office-pass'); sp.click('#vtAuthBtn'); sp.wait_for_timeout(600)
+    check('suppliers: sign-in gate then loads for office user', gate and not sp.is_visible('#vtAuthOverlay') and 'Live' in sp.inner_text('#connLabel') and not sp_err, sp_err)
+    check('no uncaught JS errors (office)', not office_errors, office_errors)
+    check('no uncaught JS errors (vessel)', not vessel_errors, vessel_errors)
+    browser.close()
+
+srv.terminate()
+failed = [n for n, ok in results if not ok]
+print('\n%d/%d checks passed' % (len(results) - len(failed), len(results)))
+sys.exit(1 if failed else 0)

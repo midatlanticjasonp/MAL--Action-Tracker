@@ -1,0 +1,16 @@
+{
+  "name": "vesseltrack",
+  "private": true,
+  "description": "VesselTrack — Fleet Project Management (static site on Firebase Hosting + Realtime Database)",
+  "scripts": {
+    "test": "node --test tests/repair-workflow.test.js && node tests/database.rules.test.js",
+    "test:unit": "node --test tests/repair-workflow.test.js",
+    "test:rules": "node tests/database.rules.test.js",
+    "test:e2e": "python3 tests/e2e/run_e2e.py",
+    "deploy:rules": "firebase deploy --only database",
+    "deploy:hosting": "firebase deploy --only hosting"
+  },
+  "devDependencies": {
+    "targaryen": "^3.1.0"
+  }
+}

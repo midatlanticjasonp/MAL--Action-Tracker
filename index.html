@@ -15,6 +15,9 @@
   }
 </style>
 <script src="vendor.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+<script src="repair-workflow.js"></script>
+<script src="vt-auth.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -28,6 +31,12 @@
   <div class="topbar-divider"></div>
   <span class="topbar-title">Fleet Project Management</span>
   <div class="topbar-spacer"></div>
+
+  <div class="user-chip" id="userChip" onclick="signOutUser()" style="display:none;" title="Signed in">
+    <svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+    <span id="userChipName"></span>
+    <span class="user-chip-out">Sign out</span>
+  </div>
 
   <div class="sync-indicator" onclick="openSyncModal()" title="Live sync settings">
     <div class="sync-dot" id="syncDot"></div>
@@ -296,11 +305,16 @@
     <!-- Filter Bar -->
     <div class="repair-filter-bar">
       <div class="repair-filter-pills" id="repairStatusPills">
-        <span class="repair-pill active-all" onclick="setRepairFilter('status','all',this)">All</span>
+        <span class="repair-pill active" onclick="setRepairFilter('status','open',this)">Open</span>
+        <span class="repair-pill" onclick="setRepairFilter('status','all',this)">All</span>
         <span class="repair-pill" onclick="setRepairFilter('status','pending',this)">⏳ Pending</span>
         <span class="repair-pill" onclick="setRepairFilter('status','approved',this)">✅ Approved</span>
+        <span class="repair-pill" onclick="setRepairFilter('status','in_progress',this)">🔧 In Progress</span>
         <span class="repair-pill" onclick="setRepairFilter('status','hold',this)">⏸ On Hold</span>
+        <span class="repair-pill" onclick="setRepairFilter('status','completed',this)">☑️ Completed</span>
+        <span class="repair-pill" onclick="setRepairFilter('status','overdue',this)">⚠ Overdue</span>
         <span class="repair-pill" onclick="setRepairFilter('status','closed',this)">🔒 Closed</span>
+        <span class="repair-pill" onclick="setRepairFilter('status','cancelled',this)">✖ Cancelled</span>
         <span class="repair-pill" onclick="setRepairFilter('status','archived',this)">🗂 Archived</span>
       </div>
       <div class="repair-filter-sep"></div>
@@ -328,8 +342,9 @@
             <th style="width:80px;">Risk?</th>
             <th style="width:130px;">Submitted By</th>
             <th style="width:120px;font-family:var(--font-mono,'DM Mono',monospace);">Timestamp</th>
-            <th style="width:100px;">Status</th>
-            <th style="min-width:260px;">Actions</th>
+            <th style="width:150px;">Owner / Due</th>
+            <th style="width:120px;">Status</th>
+            <th style="min-width:300px;">Actions</th>
           </tr>
         </thead>
         <tbody id="repairTableBody"></tbody>
@@ -673,6 +688,83 @@
   </div>
 </div>
 
+<!-- ═══ REPAIR: REASON / COMMENT MODAL ═══ -->
+<div class="modal-overlay" id="repairCommentModal">
+  <div class="modal" style="max-width:520px;">
+    <div class="modal-title">
+      <svg viewBox="0 0 24 24"><path d="M21.99 4c0-1.1-.89-2-1.99-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4-.01-18zM18 14H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
+      <span id="rcmTitle">Change status</span>
+    </div>
+    <div id="rcmContext" class="rcm-context"></div>
+    <div class="form-group" id="rcmHoldGroup" style="display:none;">
+      <label for="rcmHoldCat">Hold category *</label>
+      <select class="form-control" id="rcmHoldCat"></select>
+    </div>
+    <div class="form-group">
+      <label for="rcmReason" id="rcmReasonLabel">Reason / comment *</label>
+      <textarea class="form-control" id="rcmReason" rows="3" style="resize:vertical;min-height:80px;"></textarea>
+      <div class="rcm-err" id="rcmErr" role="alert"></div>
+    </div>
+    <div class="rcm-audit-note">Recorded in the audit trail as <b id="rcmActor"></b>, with a server date &amp; time stamp.</div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="cancelRepairComment()">Cancel</button>
+      <button class="btn btn-primary" id="rcmConfirm" onclick="confirmRepairComment()">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ REPAIR: EDIT / REASSIGN MODAL ═══ -->
+<div class="modal-overlay" id="repairEditModal">
+  <div class="modal" style="max-width:620px;">
+    <div class="modal-title">
+      <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+      <span id="reTitle">Edit / Reassign</span>
+    </div>
+    <input type="hidden" id="reId"/>
+    <div class="re-section">Assignment</div>
+    <div class="form-row">
+      <div class="form-group"><label for="reAssignName">Assigned to</label><input class="form-control" id="reAssignName" placeholder="Name"/></div>
+      <div class="form-group"><label for="reAssignType">Type</label>
+        <select class="form-control" id="reAssignType" onchange="onRepairAssignTypeChange()">
+          <option value="crew">Crew member</option>
+          <option value="superintendent">Superintendent</option>
+          <option value="contractor">Shore contractor / vendor</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label for="reAssignEmail">Email <span style="font-size:10px;color:var(--amber);text-transform:none;letter-spacing:0;">for alerts</span></label><input class="form-control" id="reAssignEmail" type="email" placeholder="email@example.com"/></div>
+      <div class="form-group" id="reCompanyGroup"><label for="reAssignCompany">Company</label><input class="form-control" id="reAssignCompany" placeholder="Contractor / vendor company"/></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label for="reDue">Due date</label><input class="form-control" id="reDue" type="date"/></div>
+      <div class="form-group"><label for="rePriority">Priority</label>
+        <select class="form-control" id="rePriority"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select>
+      </div>
+    </div>
+    <div class="re-section">Defect details</div>
+    <div class="form-row">
+      <div class="form-group"><label for="reItem">Item / equipment *</label><input class="form-control" id="reItem"/></div>
+      <div class="form-group"><label for="reDept">Department</label>
+        <select class="form-control" id="reDept">
+          <option value="">—</option><option>Deck</option><option>Engine</option><option>Electrical</option><option>Safety</option>
+          <option>Accommodation</option><option>Navigation</option><option>Cargo</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group"><label for="reDesc">Description *</label><textarea class="form-control" id="reDesc" rows="3" style="resize:vertical;"></textarea></div>
+    <div class="form-group"><label for="reParts">Parts required</label><textarea class="form-control" id="reParts" rows="2" style="resize:vertical;" placeholder="Part no. / description / qty — one per line"></textarea></div>
+    <div class="form-group"><label style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13px;cursor:pointer;"><input type="checkbox" id="reSafety" style="accent-color:var(--red);width:15px;height:15px;"> Safety / operational risk</label></div>
+    <div class="form-group"><label for="reReason">Comment <span style="text-transform:none;letter-spacing:0;color:var(--text-dim);">(optional — recorded in the audit trail)</span></label><input class="form-control" id="reReason" placeholder="e.g. Reassigned — C/E on leave"/></div>
+    <div class="re-link-note" id="reLinkNote"></div>
+    <div class="rcm-err" id="reErr" role="alert"></div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('repairEditModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveRepairEdit()">Save Changes</button>
+    </div>
+  </div>
+</div>
+
 <!-- ═══ LIVE SYNC MODAL ═══ -->
 <div class="modal-overlay" id="syncModal">
   <div class="modal" style="max-width:540px;">
@@ -927,7 +1019,7 @@
 
     <!-- Footer -->
     <div class="sticket-footer">
-      <div class="sticket-footer-left">Complete the service notes, then confirm to close this repair request.</div>
+      <div class="sticket-footer-left">Review the completion report, then verify to close this repair request.</div>
       <div class="sticket-footer-actions">
         <button class="btn btn-print" onclick="printRepairTicket()" style="display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border-radius:6px;font-family:var(--font-body,'DM Sans',sans-serif);font-size:13px;font-weight:500;cursor:pointer;">
           <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:currentColor;"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
@@ -938,7 +1030,7 @@
         </button>
         <button class="btn btn-primary" onclick="confirmCloseRepair()" style="padding:8px 20px;border-radius:6px;font-family:var(--font-body,'DM Sans',sans-serif);font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
           <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:currentColor;"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
-          Close Repair &amp; Save
+          Verify &amp; Close
         </button>
       </div>
     </div>
