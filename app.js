@@ -3192,39 +3192,75 @@ function repairDoAction(id, to) {
 
 // ── Approve: create (or reuse) the Fleet View task, then link it ────
 let _pendingRepairApprovalId = null;
+let _pendingRepairMode = 'approve';   // 'approve' | 'link'
 let _repairApprovalSaving = false;
+
+// Match a request's vessel to a Fleet View vessel. Exact name first, then a
+// tolerant match that ignores case, spacing and "MV"/"M/V"/"MY" prefixes.
+function _normVesselName(n) {
+  return String(n || '').toLowerCase().trim()
+    .replace(/^(m\.?\s*\/?\s*[vy]\.?|s\.?\s*\/?\s*v\.?|mt|tug)\s+/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+function findFleetVesselForRepair(req) {
+  const vs = state.vessels || [];
+  return vs.find(v => v.name === req.vessel)
+      || vs.find(v => _normVesselName(v.name) === _normVesselName(req.vessel))
+      || null;
+}
+
+// True when an open request should have a Fleet View task but doesn't.
+function repairNeedsTask(r) {
+  const st = repairStatus(r);
+  if (!RW.isOpen(st) || st === 'pending') return false;
+  return !(r.convertedTaskId && findTaskById(r.convertedTaskId, r.convertedVesselId));
+}
 
 function repairApprove(id) {
   const req = getRepair(id); if (!req) return;
   // Re-approval after a revert/reinstate reuses the existing task — never duplicates it.
   if (req.convertedTaskId && findTaskById(req.convertedTaskId, req.convertedVesselId)) {
     transitionRepair(id, 'approved', { source: 'repairs' });
-    // the existing task goes back to "Not Started"
     return;
   }
-  repairApproveViaModal(id);
+  repairApproveViaModal(id, 'approve');
 }
 
-function repairApproveViaModal(repairId) {
+// For requests already approved (e.g. before the v2 update, or approved
+// without a task) — create the Fleet View task and link it, status unchanged.
+function repairCreateTask(id) {
+  const req = getRepair(id); if (!req) return;
+  if (!repairNeedsTask(req)) { showRepairToast('This request already has a Fleet View task.', null); return; }
+  if (!(state.vessels || []).length) { showRepairToast('Add the vessel in Fleet View first.', 'critical'); return; }
+  repairApproveViaModal(id, 'link');
+}
+
+function onRepairBannerVesselChange(sel) {
+  if (sel.value) { state.activeVesselId = sel.value; saveLocal(); }
+}
+
+function repairApproveViaModal(repairId, mode) {
+  mode = mode || 'approve';
   const req = getRepair(repairId);
   if (!req) return;
-  const vessel = (state.vessels || []).find(v => v.name === req.vessel);
-  if (!vessel) {
-    if (confirm('"' + req.vessel + '" is not set up as a vessel in Fleet View, so a tracker task can\'t be created.\n\nApprove this request without a tracker task?')) {
+  const vessels = state.vessels || [];
+  if (!vessels.length) {
+    if (mode === 'approve' && confirm('There are no vessels set up in Fleet View, so a tracker task can\'t be created.\n\nApprove this request without a tracker task?')) {
       transitionRepair(repairId, 'approved', { source: 'repairs' });
     }
     return;
   }
+  const vessel = findFleetVesselForRepair(req);
   _pendingRepairApprovalId = repairId;
-  state.activeVesselId = vessel.id;
-  saveLocal();
+  _pendingRepairMode = mode;
+  if (vessel) { state.activeVesselId = vessel.id; saveLocal(); }
 
   editingTaskId = null;
-  document.getElementById('taskModalTitle').textContent = 'Approve → Add to Tracker';
+  document.getElementById('taskModalTitle').textContent = mode === 'link' ? 'Add Repair to Fleet View' : 'Approve → Add to Tracker';
   document.getElementById('tName').value = '[REPAIR] ' + (req.item || '');
-  document.getElementById('tAssign').value = (req.assignee && req.assignee.name) || req.officer || '';
+  document.getElementById('tAssign').value = (req.assignee && req.assignee.name) || req.convertedAssignee || req.officer || '';
   document.getElementById('tAssignEmail').value = (req.assignee && req.assignee.email) || '';
-  document.getElementById('tStatus').value = 'notstarted';
+  document.getElementById('tStatus').value = mode === 'link' ? (RW.taskStatusForRepair(repairStatus(req)) || 'notstarted') : 'notstarted';
   document.getElementById('tPriority').value = req.priority || 'medium';
   document.getElementById('tPct').value = '0';
   document.getElementById('tStart').value = new Date().toISOString().slice(0, 10);
@@ -3237,15 +3273,23 @@ function repairApproveViaModal(repairId) {
   document.getElementById('pctLockNote').textContent = '';
   renderTaskStatusUpdatesPanel(null);
 
+  const vesselOpts = '<option value="">— Choose Fleet View vessel —</option>' + vessels.map(v =>
+    '<option value="' + escHtml(v.id) + '"' + (vessel && v.id === vessel.id ? ' selected' : '') + '>' + escHtml(v.name) + '</option>').join('');
   const existingBanner = document.getElementById('repairApprovalBanner');
   if (existingBanner) existingBanner.remove();
   const banner = document.createElement('div');
   banner.id = 'repairApprovalBanner';
   banner.className = 'repair-approval-banner';
-  banner.innerHTML = '<strong style="color:var(--teal);">Approving Repair Request ' + escHtml(trackingIdOf(req)) + '</strong><br>'
-    + 'Vessel: <strong>' + escHtml(req.vessel) + '</strong> · Dept: <strong>' + escHtml(req.department || '—') + '</strong><br>'
-    + 'Assign an owner and set the due date, then click <b>Save Task</b>. The request is only approved once you save.'
-    + '<div style="margin-top:8px;"><button type="button" class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" onclick="repairApproveWithoutTask()">Approve without a tracker task</button></div>';
+  banner.innerHTML = '<strong style="color:var(--teal);">' + (mode === 'link' ? 'Adding to Fleet View: ' : 'Approving Repair Request ') + escHtml(trackingIdOf(req)) + '</strong><br>'
+    + 'Requested by vessel: <strong>' + escHtml(req.vessel) + '</strong> · Dept: <strong>' + escHtml(req.department || '—') + '</strong>'
+    + '<div style="margin:6px 0 2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">Add task to: '
+    + '<select id="rabVessel" class="form-control" style="height:30px;width:auto;min-width:200px;padding:0 8px;font-size:12px;" onchange="onRepairBannerVesselChange(this)">' + vesselOpts + '</select>'
+    + (vessel ? '' : '<span style="color:var(--amber);font-weight:600;">No Fleet View vessel named "' + escHtml(req.vessel) + '" — choose one.</span>')
+    + '</div>'
+    + (mode === 'link'
+        ? 'The request keeps its current status (<b>' + escHtml(RW.shortLabel(repairStatus(req))) + '</b>). Click <b>Save Task</b> to create and link the task.'
+        : 'Assign an owner and set the due date, then click <b>Save Task</b>. The request is only approved once you save.'
+          + '<div style="margin-top:8px;"><button type="button" class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" onclick="repairApproveWithoutTask()">Approve without a tracker task</button></div>');
   const modalEl = document.querySelector('#taskModal .modal');
   if (modalEl) modalEl.insertBefore(banner, modalEl.querySelector('.form-group'));
   openModal('taskModal');
@@ -3253,6 +3297,7 @@ function repairApproveViaModal(repairId) {
 
 function _clearApprovalUi() {
   _pendingRepairApprovalId = null;
+  _pendingRepairMode = 'approve';
   const banner = document.getElementById('repairApprovalBanner');
   if (banner) banner.remove();
   document.getElementById('taskModalTitle').textContent = 'Add Task';
@@ -3264,11 +3309,17 @@ function repairApproveWithoutTask() {
   if (id) transitionRepair(id, 'approved', { source: 'repairs' });
 }
 
-// Hook into saveTask: approve + link to the EXACT task just created.
+// Hook into saveTask: approve (or just link) the EXACT task just created.
 const _origSaveTask = saveTask;
 saveTask = function () {
   const capturedRepairId = _pendingRepairApprovalId;
-  if (capturedRepairId) _repairApprovalSaving = true;
+  const mode = _pendingRepairMode;
+  if (capturedRepairId) {
+    const sel = document.getElementById('rabVessel');
+    if (sel && !sel.value) { alert('Choose which Fleet View vessel this task belongs to.'); sel.focus(); return false; }
+    if (sel) state.activeVesselId = sel.value;
+    _repairApprovalSaving = true;
+  }
   let ok;
   try { ok = _origSaveTask(); } finally { _repairApprovalSaving = false; }
   if (!capturedRepairId) return ok;
@@ -3280,14 +3331,23 @@ saveTask = function () {
     const t = found.task;
     const prevA = req.assignee || {};
     const newAssignee = RW.cleanObj({ name: t.assignee, email: t.assigneeEmail, type: prevA.type || 'crew', company: prevA.company });
-    const changes = {};
-    if (!RW.sameValue(req.assignee, newAssignee)) changes.assignee = { from: req.assignee || null, to: newAssignee };
-    if (!RW.sameValue(req.dueDate, t.endDate)) changes.dueDate = { from: req.dueDate || null, to: t.endDate || null };
-    if (!RW.sameValue(req.priority, t.priority)) changes.priority = { from: req.priority || null, to: t.priority };
-    changes.convertedTaskId = { from: req.convertedTaskId || null, to: t.id };
-    const extra = { convertedTaskId: t.id, convertedVesselId: found.vessel.id, convertedAssignee: t.assignee || null };
-    Object.keys(changes).forEach(k => { if (k !== 'convertedTaskId') extra[k] = changes[k].to; });
-    transitionRepair(capturedRepairId, 'approved', { extra, changes, source: 'approval' });
+    if (mode === 'link') {
+      repairEdit(capturedRepairId, {
+        convertedTaskId: t.id, convertedVesselId: found.vessel.id,
+        assignee: newAssignee, dueDate: t.endDate || null, priority: t.priority
+      }, { allowAnyField: true, type: 'link', source: 'repairs', skipTaskPush: true,
+           reason: 'Added to Fleet View (' + found.vessel.name + ')' });
+      showRepairToast('📋 ' + trackingIdOf(req) + ' added to Fleet View — ' + found.vessel.name, 'teal');
+    } else {
+      const changes = {};
+      if (!RW.sameValue(req.assignee, newAssignee)) changes.assignee = { from: req.assignee || null, to: newAssignee };
+      if (!RW.sameValue(req.dueDate, t.endDate)) changes.dueDate = { from: req.dueDate || null, to: t.endDate || null };
+      if (!RW.sameValue(req.priority, t.priority)) changes.priority = { from: req.priority || null, to: t.priority };
+      changes.convertedTaskId = { from: req.convertedTaskId || null, to: t.id };
+      const extra = { convertedTaskId: t.id, convertedVesselId: found.vessel.id, convertedAssignee: t.assignee || null };
+      Object.keys(changes).forEach(k => { if (k !== 'convertedTaskId') extra[k] = changes[k].to; });
+      transitionRepair(capturedRepairId, 'approved', { extra, changes, source: 'approval' });
+    }
   }
   _clearApprovalUi();
   return ok;
@@ -3688,6 +3748,8 @@ function renderRepairTable() {
     const others = targets.filter(t => !t.primary);
     const moreSel = others.length ? `<select class="ract-more" title="More status changes" onclick="event.stopPropagation()" onchange="event.stopPropagation();const v=this.value;this.value='';if(v)repairDoAction('${r.id}',v);">
         <option value="">More…</option>${others.map(t => `<option value="${t.to}">${escHtml(t.label)}${t.reason ? ' ✎' : ''}</option>`).join('')}</select>` : '';
+    const taskBtn = repairNeedsTask(r)
+      ? `<button class="ract-btn ract-start" onclick="event.stopPropagation();repairCreateTask('${r.id}')" title="This request has no Fleet View task — create one for planning">📋 Add to Fleet View</button>` : '';
     const editBtn = RW.isOpen(st)
       ? `<button class="ract-btn ract-edit" onclick="event.stopPropagation();openRepairEditModal('${r.id}')" title="Edit details / reassign">✎ Edit / Reassign</button>` : '';
     const archiveBtn = !RW.isOpen(st)
@@ -3712,7 +3774,7 @@ function renderRepairTable() {
       <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;color:var(--text-sec);">${ts}</td>
       <td>${ownerCell}</td>
       <td>${statusCell}</td>
-      <td><div class="repair-actions">${primaryBtns}${moreSel}${editBtn}${archiveBtn}${printBtn}</div></td>
+      <td><div class="repair-actions">${primaryBtns}${taskBtn}${moreSel}${editBtn}${archiveBtn}${printBtn}</div></td>
     </tr>
     <tr class="repair-detail-row" id="rdetail-${r.id}" style="display:${_openRepairDetailIds.has(r.id) ? 'table-row' : 'none'};">
       <td colspan="12" class="repair-detail-cell">
@@ -3731,9 +3793,8 @@ function renderRepairTable() {
           ${r.partsRequired ? detail('Parts Required', `<span style="white-space:pre-wrap;">${escHtml(r.partsRequired)}</span>`, true) : ''}
           ${st === 'hold' ? detail('Hold Reason', `<b>${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || 'Other')}</b>${r.holdReason ? ' — ' + escHtml(r.holdReason) : ''}`, true) : ''}
           ${st === 'cancelled' && r.cancelReason ? detail('Cancellation Reason', escHtml(r.cancelReason), true) : ''}
-          ${r.convertedTaskId ? detail('Linked Task', linked
-              ? `<span style="color:var(--teal);font-weight:600;">✓ ${escHtml(linked.task.name || '')}</span> <span style="font-size:11px;color:var(--text-dim);">(${escHtml(linked.vessel.name)} · ${escHtml(linked.task.status||'')})</span>`
-              : '<span style="color:var(--amber);">Linked task not found</span>') : ''}
+          ${linked ? detail('Fleet View Task', `<span style="color:var(--teal);font-weight:600;">✓ ${escHtml(linked.task.name || '')}</span> <span style="font-size:11px;color:var(--text-dim);">(${escHtml(linked.vessel.name)} · ${escHtml(linked.task.status||'')})</span>`)
+            : repairNeedsTask(r) ? detail('Fleet View Task', `<span style="color:var(--amber);font-weight:600;">Not in Fleet View${r.convertedTaskId ? ' (linked task was deleted)' : ''}</span> <button class="ract-btn ract-start" style="margin-left:6px;" onclick="event.stopPropagation();repairCreateTask('${r.id}')">📋 Add to Fleet View</button>`) : ''}
           ${r.completedAt ? detail('Completed', `${fmtDateTime(r.completedAt)}${r.completedBy ? ' · ' + escHtml(r.completedBy) : ''}`) : ''}
           ${r.closedAt ? detail('Closed / Verified', `${fmtDateTime(r.closedAt)}${r.closedBySupervisor ? ' · ' + escHtml(r.closedBySupervisor) : ''}`) : ''}
           <div class="rdl-item" style="grid-column:1/-1;">${renderStatusUpdatesBlock(r)}</div>

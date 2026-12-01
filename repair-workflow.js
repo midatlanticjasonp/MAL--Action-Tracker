@@ -277,7 +277,7 @@
   const FIELD_LABELS = {
     item: 'Item', department: 'Department', description: 'Description', priority: 'Priority',
     safetyRisk: 'Safety risk', dueDate: 'Due date', assignee: 'Assigned to',
-    partsRequired: 'Parts required', convertedTaskId: 'Linked task', archived: 'Archived'
+    partsRequired: 'Parts required', convertedTaskId: 'Fleet View task', archived: 'Archived'
   };
   function fmtVal(field, v) {
     if (v == null || v === '') return '—';
@@ -305,7 +305,7 @@
       }
       case 'edit': case 'assign': case 'link': case 'unlink': case 'migrate': {
         const title = { edit: 'Edited', assign: 'Reassigned', link: 'Linked', unlink: 'Unlinked', migrate: 'Migrated' }[h.type];
-        const ch = h.changes ? Object.keys(h.changes).map(f =>
+        const ch = h.changes ? Object.keys(h.changes).filter(f => f !== 'convertedVesselId').map(f =>
           (FIELD_LABELS[f] || f) + ': ' + fmtVal(f, h.changes[f].from) + ' → ' + fmtVal(f, h.changes[f].to)) : [];
         parts.push(title + (ch.length ? ' — ' + ch.join('; ') : ''));
         if (h.note) parts.push(h.note);
