@@ -36,11 +36,25 @@ function saveState() {
   _store.set('vesseltrack_v2', JSON.stringify(state));
   
   // 2. Sync to Firebase, but strip out the local UI state first
-  if (syncRef && syncConfig.enabled) {
+  if (syncRef && syncConfig.enabled && currentUser) {
     const syncPayload = Object.assign({}, state);
     delete syncPayload.activeVesselId; // Prevent hijacking other users' screens
+    // Repair requests live ONLY in fleet_repairs/ (single source of truth).
+    // The copy in state.repairRequests is a local read-cache for offline use.
+    delete syncPayload.repairRequests;
     syncRef.set(syncPayload).catch(e=>console.warn(e));
   }
+}
+// Persist to this device only (no Firebase write, no _ts bump). Used when
+// refreshing the local repair cache from fleet_repairs/ so we don't
+// overwrite colleagues' Fleet View changes with an older copy.
+function saveLocal() {
+  try { _store.set('vesseltrack_v2', JSON.stringify(state)); } catch(e) {}
+}
+// Signed-in office user ({uid,email,name,role}) — set by VTAuth on sign-in.
+let currentUser = null;
+function currentActor() {
+  return currentUser ? { uid: currentUser.uid, name: currentUser.name } : { uid: null, name: 'Unknown' };
 }
 function uid() { return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 function getActiveVessel() { return state.vessels.find(v=>v.id===state.activeVesselId); }
@@ -108,7 +122,7 @@ const DEFAULT_FIREBASE_CONFIG = {
 };
 const DEFAULT_ROOM_ID = "MAL-Fleet-Tracker";
 
-let db=null, syncRef=null, repairsRef=null;
+let db=null, syncRef=null, repairsRef=null, fbApp=null;
 let syncConfig = { enabled:false, roomId:'', firebaseConfigStr:'' };
 
 function loadSyncConfig() {
@@ -148,45 +162,91 @@ function _initFirebase(cfgStr, roomId, showToastMsg) {
       c=c.replace(/([{,]\s*)([a-zA-Z0-9]+)\s*:/g,'$1"$2":'); cfg=JSON.parse(c);
     }
     if (!cfg.databaseURL) { alert('Firebase config must include databaseURL'); return; }
-    try { firebase.app().delete(); } catch(e) {}
-    const app = firebase.initializeApp(cfg,'vt_'+Date.now());
-    db=firebase.database(app); syncRef=db.ref('vesseltrack/'+roomId);
+    // The Firebase app instance is created once per page load under a FIXED
+    // name ('vt_main') so the sign-in session persists across reloads.
+    // Switching project/room therefore saves the new config and reloads.
+    if (fbApp) {
+      syncConfig = { enabled:true, roomId, firebaseConfigStr:cfgStr };
+      saveSyncConfig();
+      location.reload();
+      return;
+    }
+    fbApp = firebase.initializeApp(cfg,'vt_main');
+    db=firebase.database(fbApp); syncRef=db.ref('vesseltrack/'+roomId);
     syncConfig = { enabled:true, roomId, firebaseConfigStr:cfgStr };
     saveSyncConfig();
-    syncRef.on('value', snap=>{
-      const d=snap.val();
-      if (d && d._ts>(state._ts||0)) { 
-        // 1. Capture the user's current local tab selection
-        const localActiveId = state.activeVesselId;
-        
-        // 2. Accept the incoming data
-        state = d; 
-        
-        // 3. Re-apply the local tab selection
-        state.activeVesselId = localActiveId;
-        
-        // Fallback: If no tab is active, select the first one
-        if (!state.activeVesselId && state.vessels && state.vessels.length > 0) {
-          state.activeVesselId = state.vessels[0].id;
-        }
-
-        renderCurrentView(); 
-      }
+    // Nothing is read from or written to Firebase until the user signs in.
+    VTAuth.mount({
+      app: fbApp, db, role: 'office', appName: 'VesselTrack — Fleet Project Management',
+      onReady: profile => {
+        currentUser = profile;
+        renderUserChip();
+        _startOfficeSync();
+        if (showToastMsg) { closeModal('syncModal'); showToast('🟢 Live sync connected — Room: '+roomId); }
+      },
+      onSignedOut: () => { _stopOfficeSync(); currentUser = null; renderUserChip(); }
     });
-    // ── Listen for new repair requests from fleet_repairs/ ──
-    initRepairsListener();
-    setSyncUI(true);
-    if (showToastMsg) { closeModal('syncModal'); showToast('🟢 Live sync connected — Room: '+roomId); }
   } catch(err) { alert('Connection failed: '+err.message); }
 }
 
+function _onBlobSnapshot(snap) {
+  const d=snap.val();
+  if (d && d._ts>(state._ts||0)) {
+    // 1. Capture the user's current local tab selection + repair cache
+    const localActiveId = state.activeVesselId;
+    const localRepairs  = state.repairRequests;
+    // 2. Accept the incoming data (repairs come from fleet_repairs/, never the blob)
+    state = d;
+    state.repairRequests = localRepairs || [];
+    // 3. Re-apply the local tab selection
+    state.activeVesselId = localActiveId;
+    // Fallback: If no tab is active, select the first one
+    if (!state.activeVesselId && state.vessels && state.vessels.length > 0) {
+      state.activeVesselId = state.vessels[0].id;
+    }
+    saveLocal();
+    renderCurrentView();
+  }
+}
+
+function _startOfficeSync() {
+  if (!syncRef) return;
+  syncRef.off('value', _onBlobSnapshot);
+  syncRef.on('value', _onBlobSnapshot, err => console.warn('Fleet sync listener failed:', err));
+  initRepairsListener();
+  setSyncUI(true);
+}
+
+function _stopOfficeSync() {
+  if (syncRef) { try { syncRef.off('value', _onBlobSnapshot); } catch(e){} }
+  if (repairsRef) { try { repairsRef.off(); } catch(e){} }
+  setSyncUI(false);
+}
+
+function signOutUser() {
+  if (!confirm('Sign out of VesselTrack on this device?')) return;
+  _stopOfficeSync();
+  // Remove this device's cached copy so the next person can't read it.
+  _store.remove('vesseltrack_v2');
+  VTAuth.signOut().then(() => location.reload());
+}
+
+function renderUserChip() {
+  const chip = document.getElementById('userChip');
+  if (!chip) return;
+  if (!currentUser) { chip.style.display = 'none'; return; }
+  chip.style.display = 'inline-flex';
+  const nm = document.getElementById('userChipName');
+  if (nm) nm.textContent = currentUser.name;
+  chip.title = 'Signed in as ' + currentUser.name + (currentUser.email ? ' <' + currentUser.email + '>' : '') + ' — click to sign out';
+}
+
 function disconnectSync() {
-  if (syncRef) { try{syncRef.off();}catch(e){} syncRef=null; }
-  if (repairsRef) { try{repairsRef.off();}catch(e){} repairsRef=null; }
-  try{firebase.app().delete();}catch(e){}
+  _stopOfficeSync();
+  syncRef = null; repairsRef = null;
   db=null; syncConfig={enabled:false,roomId:'',firebaseConfigStr:''};
   saveSyncConfig(); setSyncUI(false); closeModal('syncModal');
-  showToast('Sync disconnected');
+  showToast('Sync disconnected — reload to reconnect');
 }
 
 function setSyncUI(connected) {
@@ -1317,9 +1377,13 @@ function openEditTaskModal(taskId){
   openModal('taskModal');
 }
 
+// ID of the task most recently created/updated by saveTask() — lets the
+// repair-approval flow link to the exact task instead of "the last one".
+let _lastSavedTaskId = null;
 function saveTask(){
-  const name=document.getElementById('tName').value.trim(); if(!name){alert('Task name required');return;}
-  const vessel=getActiveVessel(); if(!vessel)return;
+  _lastSavedTaskId = null;
+  const name=document.getElementById('tName').value.trim(); if(!name){alert('Task name required');return false;}
+  const vessel=getActiveVessel(); if(!vessel)return false;
   if(!vessel.tasks) vessel.tasks=[];
   const editId=document.getElementById('tEditId').value;
   const parentId=document.getElementById('tParentId').value;
@@ -1337,8 +1401,8 @@ function saveTask(){
     recurring: parentId ? false : !!document.getElementById('tRecurring').checked,
     completedAt: newStatus==='complete' ? (prevTask && prevTask.status==='complete' && prevTask.completedAt ? prevTask.completedAt : new Date().toISOString()) : null
   };
-  if(editId){const t=vessel.tasks.find(x=>x.id===editId);if(t)Object.assign(t,data);}
-  else{vessel.tasks.push({id:uid(),...data,collapsed:false});}
+  if(editId){const t=vessel.tasks.find(x=>x.id===editId);if(t)Object.assign(t,data);_lastSavedTaskId=editId;}
+  else{const newId=uid();vessel.tasks.push({id:newId,...data,collapsed:false});_lastSavedTaskId=newId;}
   if(data.parentId) updateParentFromSubtasks(data.parentId);
   saveState(); closeModal('taskModal'); renderTasks(); renderStats(); refreshCompletedPanels();
   showToast('Task saved ✓');
@@ -1351,6 +1415,7 @@ function saveTask(){
       sendTaskEmail('Task Assigned', data, vessel);
     }
   }
+  return true;
 }
 
 function deleteTask(taskId){
@@ -1907,7 +1972,7 @@ document.addEventListener('keydown',e=>{
 // Full implementation follows after Certificate module below.
 
 let _knownRepairIds = new Set();
-let repairFilter = { status: 'all', priority: null };
+let repairFilter = { status: 'open', priority: null };
 // Tracks which repair detail rows are expanded so re-renders (e.g. after adding
 // a status update) don't collapse the panel the user is actively working in.
 let _openRepairDetailIds = new Set();
@@ -1953,30 +2018,7 @@ function generateTrackingId(req) {
   return 'REP-' + base;
 }
 
-function initRepairsListener() {
-  if (!db) return;
-  if (typeof repairsRef !== 'undefined' && repairsRef) { try{ repairsRef.off(); }catch(e){} }
-  repairsRef = db.ref('fleet_repairs');
-  (state.repairRequests || []).forEach(function(r){ _knownRepairIds.add(r.id); });
-  repairsRef.on('child_added', function(snap) {
-    var data = snap.val();
-    if (!data || !data.id) return;
-    if (_knownRepairIds.has(data.id)) return;
-    _knownRepairIds.add(data.id);
-    if (!state.repairRequests) state.repairRequests = [];
-    if (!state.repairRequests.find(function(r){ return r.id === data.id; })) {
-      state.repairRequests.unshift(data);
-      saveState();
-    }
-    var isUrgent = data.priority === 'critical' || data.priority === 'high' || data.safetyRisk;
-    var variant2 = data.priority === 'critical' ? 'critical' : 'repair';
-    showRepairToast('New Repair Request from ' + (data.vessel || 'Unknown Vessel'), variant2);
-    if (isUrgent) playRepairChime(data.priority);
-    updateRepairBadge();
-    if (typeof currentView !== 'undefined' && currentView === 'repairs') renderRepairView();
-    if (typeof currentView !== 'undefined' && currentView === 'dashboard') renderDashboard();
-  });
-}
+// initRepairsListener() — see the Repair Request module below (fleet_repairs/ live listener).
 
 loadState();
 loadSyncConfig();
@@ -2821,131 +2863,714 @@ function updateAuditBadge() {
 }
 
 // ══════════════════════════════════════════════════════
-//  VESSEL REPAIR REQUEST MODULE
+//  VESSEL REPAIR REQUEST MODULE  (v2 — state machine + audit trail)
 // ══════════════════════════════════════════════════════
-/* ── Data Schema (stored in state.repairRequests[] and mirrored to Firebase fleet_repairs/) ──
+/* ── Data Schema — fleet_repairs/{id} is the ONLY source of truth ──────────
   {
-    id:          string  (uid)
-    vessel:      string  (vessel name)
-    department:  string  (Deck | Engine | Electrical | Safety | Accommodation)
-    item:        string  (equipment / item affected)
-    description: string  (full description)
+    id, trackingId ('REP-2611-7KQ2X'; legacy records keep 'REP-1234')
+    vessel, department, item, description
     priority:    'critical' | 'high' | 'medium' | 'low'
     safetyRisk:  boolean
     officer:     string  (submitting officer name)
-    status:      'pending' | 'approved' | 'hold' | 'archived'
-    submittedAt: number  (Date.now() timestamp)
-    convertedTaskId: string | null  (set when approved → task)
-    statusUpdates: [{ id, ts: number (Date.now()), text: string }]  (dated progress log,
-                    appended to while the task is open; compiled into "Work Carried Out"
-                    on the final report / service ticket)
+    status:      'pending' | 'approved' | 'in_progress' | 'hold'
+                 | 'completed' | 'closed' | 'cancelled'      (see repair-workflow.js)
+    statusChangedAt, statusChangedBy
+    approvedAt, startedAt, holdAt, completedAt, closedAt, cancelledAt
+    holdCategory, holdReason, cancelReason
+    assignee:    { name, email, type: 'crew'|'superintendent'|'contractor', company }
+    dueDate:     'YYYY-MM-DD'
+    partsRequired: string
+    archived:    boolean   (hides closed/cancelled items from the default list)
+    convertedTaskId, convertedVesselId   (linked Fleet View task)
+    statusUpdates/{key}: { id, ts, text, by, uid, retracted? }   progress log
+    history/{key}: { ts, uid, actor, type, from?, to?, reason?, changes? }  APPEND-ONLY
+    serviceNotes, partsUsed, completedBy, closedByTech, closedBySupervisor, closingRemarks
   }
-──────────────────────────────────────────────────────── */
+  state.repairRequests[] is a local read-cache of fleet_repairs/ (for offline
+  viewing). It is never synced through the shared vesseltrack/ blob.
+──────────────────────────────────────────────────────────────────────────── */
 
-// ── Open / Close submission form ──────────────────────
-// The submission form overlay has been moved to a separate vessel-side file.
-// These functions gracefully handle both cases: overlay present or absent.
-function openRepairSubmitForm() {
-  var overlay = document.getElementById('repairFormOverlay');
-  if (overlay) {
-    var sel = document.getElementById('rfVessel');
-    if (sel) {
-      var vessels = state.vessels || [];
-      sel.innerHTML = '<option value="">— Select vessel —</option>' +
-        vessels.map(function(v){ return '<option value="'+escHtml(v.name)+'">'+escHtml(v.name)+'</option>'; }).join('');
-    }
-    ['rfDept','rfItem','rfDesc','rfOfficer'].forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
-    var sc=document.getElementById('rfSafetyRisk'); if(sc) sc.checked=false;
-    var rm=document.getElementById('rfpMedium'); if(rm) rm.checked=true;
-    var btn=document.getElementById('repairSubmitBtn');
-    if(btn){ btn.disabled=false; btn.innerHTML='<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg> Submit Request'; }
-    overlay.classList.add('open');
-  } else {
-    showRepairToast('\u2139\ufe0f Submission form is handled by the vessel-side form file.', null);
+const RW = window.RepairWorkflow;
+const REPAIRS_PATH = 'fleet_repairs';
+// Captured before any listener runs, so the one-time migration can import
+// requests that only ever existed in an office PC's local storage.
+const _legacyLocalRepairs = (state.repairRequests || []).slice();
+let _repairsInitialLoaded = false;
+let _repairRenderTimer = null;
+
+function serverTs() { return firebase.database.ServerValue.TIMESTAMP; }
+function newPushKey() { return db ? db.ref().push().key : ('local' + uid()); }
+function getRepair(id) { return (state.repairRequests || []).find(r => r.id === id); }
+function repairStatus(r) { return RW.normalizeStatus(r); }
+function trackingIdOf(r) { return r.trackingId || generateTrackingId(r); }
+function assigneeName(r) { return (r.assignee && r.assignee.name) || r.convertedAssignee || ''; }
+function fmtDateTime(ts) {
+  return ts ? new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
+}
+function fmtDue(d) {
+  return d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '—';
+}
+function isRepairOverdue(r) {
+  if (!r.dueDate || !RW.isOpen(repairStatus(r)) || repairStatus(r) === 'completed') return false;
+  return r.dueDate < new Date().toISOString().slice(0, 10);
+}
+
+// Find a Fleet View task anywhere in the fleet (optionally checking a vessel first).
+function findTaskById(taskId, vesselIdHint) {
+  if (!taskId) return null;
+  const vessels = state.vessels || [];
+  const order = vesselIdHint ? [vessels.find(v => v.id === vesselIdHint)].concat(vessels) : vessels;
+  for (const v of order) {
+    if (!v) continue;
+    const t = (v.tasks || []).find(x => x.id === taskId);
+    if (t) return { vessel: v, task: t };
+  }
+  return null;
+}
+
+// Set a nested value from a Firebase-style path ('statusUpdates/abc/retracted').
+function _setPath(obj, path, val) {
+  const parts = path.split('/');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const p = parts[i];
+    if (Array.isArray(cur[p])) cur[p] = Object.assign({}, cur[p]);
+    if (cur[p] == null || typeof cur[p] !== 'object') cur[p] = {};
+    cur = cur[p];
+  }
+  const last = parts[parts.length - 1];
+  if (val === null || val === undefined) delete cur[last]; else cur[last] = val;
+}
+
+function _applyLocal(req, patch, histKey, histEntry) {
+  Object.keys(patch || {}).forEach(k => _setPath(req, k, patch[k]));
+  if (histKey && histEntry) {
+    req.history = Object.assign({}, req.history || {});
+    req.history[histKey] = histEntry;
   }
 }
 
-function closeRepairForm() {
-  var overlay = document.getElementById('repairFormOverlay');
-  if (overlay) overlay.classList.remove('open');
+// Multi-path update relative to fleet_repairs/{id}. All paths in one call are
+// applied atomically — status + timestamps + audit entry succeed or fail together.
+// While offline the Firebase SDK queues the write and sends it on reconnect.
+function writeRepair(id, relUpdates) {
+  if (!db) {
+    showRepairToast('⚠️ Not connected to the database — change not saved.', 'critical');
+    return Promise.reject(new Error('no database'));
+  }
+  const full = {};
+  Object.keys(relUpdates).forEach(k => { full[REPAIRS_PATH + '/' + id + '/' + k] = relUpdates[k]; });
+  return db.ref().update(full).catch(err => {
+    console.warn('Repair write failed:', err);
+    // Roll the screen back to what the server actually holds.
+    db.ref(REPAIRS_PATH + '/' + id).once('value').then(snap => {
+      const v = snap.val();
+      if (v) { v.id = v.id || id; _upsertRepairRecord(v); }
+      _afterRepairChange(id);
+    }).catch(() => {});
+    const msg = (err && /permission/i.test(err.code || err.message || '')) ? 'permission denied by the database rules' : (err && err.message) || err;
+    showRepairToast('⚠️ Change was NOT saved: ' + msg, 'critical');
+    throw err;
+  });
 }
 
-// Close on overlay click — only wire if overlay exists in DOM
-(function() {
-  var overlay = document.getElementById('repairFormOverlay');
-  if (overlay) {
-    overlay.addEventListener('click', function(e){ if (e.target === overlay) closeRepairForm(); });
+function _afterRepairChange(id) {
+  saveLocal();
+  updateRepairBadge();
+  if (currentView === 'repairs') renderRepairView();
+  if (currentView === 'dashboard') renderDashboard();
+  if (id) _refreshTaskModalIfLinkedRepair(id);
+}
+
+function _rerenderTaskViews() {
+  if (currentView === 'fleet') { renderTasks(); renderStats(); }
+  if (currentView === 'completed') renderCompletedView();
+  refreshCompletedPanels();
+}
+
+function _upsertRepairRecord(rec) {
+  if (!state.repairRequests) state.repairRequests = [];
+  const i = state.repairRequests.findIndex(r => r.id === rec.id);
+  if (i >= 0) state.repairRequests[i] = rec; else state.repairRequests.unshift(rec);
+}
+
+// ── Live listener: fleet_repairs/ → state.repairRequests ─────────────
+function initRepairsListener() {
+  if (!db) return;
+  if (repairsRef) { try { repairsRef.off(); } catch (e) {} }
+  _repairsInitialLoaded = false;
+  repairsRef = db.ref(REPAIRS_PATH);
+  (state.repairRequests || []).forEach(r => _knownRepairIds.add(r.id));
+
+  const toRecord = snap => {
+    const v = snap.val();
+    if (!v || typeof v !== 'object' || (!v.vessel && !v.item)) return null;
+    v.id = v.id || snap.key;
+    return v;
+  };
+  const upsert = _upsertRepairRecord;
+
+  repairsRef.on('child_added', snap => {
+    const rec = toRecord(snap); if (!rec) return;
+    const isNew = _repairsInitialLoaded && !_knownRepairIds.has(rec.id);
+    upsert(rec);
+    _knownRepairIds.add(rec.id);
+    if (isNew) _notifyNewRepair(rec);
+    _scheduleRepairRender();
+  }, err => console.warn('Repair listener failed:', err));
+  repairsRef.on('child_changed', snap => {
+    const rec = toRecord(snap); if (!rec) return;
+    upsert(rec);
+    _refreshTaskModalIfLinkedRepair(rec.id);
+    _scheduleRepairRender();
+  });
+  repairsRef.on('child_removed', snap => {
+    state.repairRequests = (state.repairRequests || []).filter(r => r.id !== snap.key);
+    _scheduleRepairRender();
+  });
+  // 'value' fires after the initial child_added burst → initial load complete.
+  repairsRef.once('value').then(snap => {
+    const server = snap.val() || {};
+    state.repairRequests = (state.repairRequests || []).filter(r => server[r.id]);
+    _repairsInitialLoaded = true;
+    _scheduleRepairRender();
+    _migrateRepairsV2(server);
+  }).catch(err => console.warn('Initial repair load failed:', err));
+}
+
+function _notifyNewRepair(data) {
+  const isUrgent = data.priority === 'critical' || data.priority === 'high' || data.safetyRisk;
+  showRepairToast('New Repair Request from ' + (data.vessel || 'Unknown Vessel'), data.priority === 'critical' ? 'critical' : 'repair');
+  if (isUrgent) playRepairChime(data.priority);
+}
+
+// Batch re-renders; don't wipe a progress note the user is in the middle of typing.
+function _scheduleRepairRender() {
+  clearTimeout(_repairRenderTimer);
+  _repairRenderTimer = setTimeout(() => {
+    const ae = document.activeElement;
+    const typing = ae && ae.tagName === 'INPUT' && ae.value && ae.closest && ae.closest('#repairTableBody');
+    if (typing) { _repairRenderTimer = null; return _scheduleRepairRenderLater(); }
+    _afterRepairChange(null);
+  }, 80);
+}
+function _scheduleRepairRenderLater() { setTimeout(_scheduleRepairRender, 1500); }
+
+// ── One-time migration of v1 data (runs on the first office login after deploy) ──
+function _migrateRepairsV2(serverVal) {
+  if (!db || !syncRef || !currentUser) return;
+  const flagRef = syncRef.child('_migrations/repairs_v2');
+  const actor = currentActor();
+  flagRef.transaction(cur => (cur ? undefined : { startedAt: Date.now(), by: actor.name }))
+    .then(res => {
+      if (!res.committed) return null; // already done (or another PC is doing it)
+      return syncRef.child('repairRequests').once('value').then(bs => {
+        const blob = bs.val() || [];
+        const legacy = {};
+        _legacyLocalRepairs.concat(Object.values(blob)).forEach(r => {
+          if (r && r.id) legacy[r.id] = Object.assign({}, legacy[r.id] || {}, r);
+        });
+        const updates = {};
+        const P = id => REPAIRS_PATH + '/' + id + '/';
+        const addHist = (id, extra) => { updates[P(id) + 'history/' + newPushKey()] = RW.historyEntry(actor, 'migrate', extra, serverTs()); };
+        const toObj = a => Array.isArray(a) ? Object.assign({}, a) : a;
+        let imported = 0, upgraded = 0;
+
+        Object.values(legacy).forEach(L => {
+          const F = serverVal[L.id];
+          if (!F) {
+            // Only ever existed in an office PC's local data → import it.
+            ['id','vessel','department','item','description','priority','safetyRisk','officer','status','submittedAt',
+             'convertedTaskId','convertedAssignee','trackingId','closedAt','serviceNotes','partsUsed',
+             'closedByTech','closedBySupervisor','closingRemarks'].forEach(k => {
+              if (L[k] !== undefined && L[k] !== null && L[k] !== '') updates[P(L.id) + k] = L[k];
+            });
+            if (L.statusUpdates) updates[P(L.id) + 'statusUpdates'] = toObj(L.statusUpdates);
+            addHist(L.id, { note: 'Imported from v1 office-only data' });
+            serverVal[L.id] = Object.assign({}, L);
+            imported++;
+          } else {
+            ['trackingId','convertedAssignee','convertedTaskId'].forEach(k => {
+              if (L[k] && !F[k]) { updates[P(L.id) + k] = L[k]; F[k] = L[k]; }
+            });
+            if (L.statusUpdates && !F.statusUpdates) { updates[P(L.id) + 'statusUpdates'] = toObj(L.statusUpdates); F.statusUpdates = L.statusUpdates; }
+          }
+        });
+
+        Object.keys(serverVal).forEach(id => {
+          const F = serverVal[id]; if (!F) return;
+          const changes = {};
+          if (!F.trackingId) updates[P(id) + 'trackingId'] = generateTrackingId(F); // keep the REP-#### already printed on tickets
+          if (F.status === 'archived') {
+            const to = F.closedAt ? 'closed' : 'cancelled';
+            updates[P(id) + 'status'] = to; updates[P(id) + 'archived'] = true;
+            changes.status = { from: 'archived', to: to };
+          }
+          const found = findTaskById(F.convertedTaskId);
+          if (!F.assignee && (F.convertedAssignee || (found && found.task.assignee))) {
+            const a = RW.cleanObj({ name: F.convertedAssignee || found.task.assignee, email: found && found.task.assigneeEmail, type: 'crew' });
+            updates[P(id) + 'assignee'] = a; changes.assignee = { from: null, to: a };
+          }
+          if (found && !F.convertedVesselId) {
+            updates[P(id) + 'convertedVesselId'] = found.vessel.id;
+            if (!F.dueDate && found.task.endDate) { updates[P(id) + 'dueDate'] = found.task.endDate; changes.dueDate = { from: null, to: found.task.endDate }; }
+          }
+          if (Object.keys(changes).length) { addHist(id, { changes: changes, note: 'Upgraded to v2 workflow' }); upgraded++; }
+        });
+
+        const write = Object.keys(updates).length ? db.ref().update(updates) : Promise.resolve();
+        return write.then(() => {
+          flagRef.set({ completedAt: serverTs(), by: actor.name, imported: imported, upgraded: upgraded });
+          // Repairs no longer live in the shared blob.
+          syncRef.child('repairRequests').remove().catch(() => {});
+          if (imported || upgraded) showRepairToast('🔄 Repair data upgraded (' + imported + ' imported, ' + upgraded + ' updated)', 'teal');
+        });
+      });
+    })
+    .catch(err => {
+      console.warn('Repair migration failed — will retry on next sign-in:', err);
+      flagRef.remove().catch(() => {});
+    });
+}
+
+// ══════════════════════════════════════════════════════
+//  STATE MACHINE ACTIONS
+// ══════════════════════════════════════════════════════
+/**
+ * The ONE place a repair's status changes. Validates against
+ * repair-workflow.js, asks for a reason when required, writes status +
+ * timestamps + audit entry atomically and mirrors to the linked task.
+ *   opts: { reason, holdCategory, extra, changes, source: 'repairs'|'task'|'approval' }
+ */
+function transitionRepair(id, to, opts) {
+  opts = opts || {};
+  const req = getRepair(id);
+  if (!req) return false;
+  const from = repairStatus(req);
+  if (!RW.canTransition(from, to)) {
+    showRepairToast('⛔ ' + RW.shortLabel(from) + ' → ' + RW.shortLabel(to) + ' is not an allowed move.', 'critical');
+    return false;
   }
-})();
+  if ((RW.needsReason(from, to) && !(opts.reason || '').trim()) || (to === 'hold' && !opts.holdCategory)) {
+    openRepairCommentModal({ repairId: id, from, to, opts });
+    return false;
+  }
+  const built = RW.buildTransition(req, to, opts, currentActor(), serverTs(), newPushKey());
+  if (!built.ok) { showRepairToast('⚠️ ' + built.error, 'critical'); return false; }
+  _applyLocal(req, built.patch, built.histKey, built.historyEntry);
+  writeRepair(id, built.updates).catch(() => {});
+  if (opts.source !== 'task' && opts.source !== 'approval') _pushRepairStatusToTask(req, from, to);
+  _openRepairDetailIds.add(id);
+  _afterRepairChange(id);
+  showRepairToast((RW.STATUS_META[to].icon || '') + ' ' + trackingIdOf(req) + ' → ' + RW.shortLabel(to), 'teal');
+  return true;
+}
 
-// ── Submit repair request ─────────────────────────────
-function submitRepairRequest() {
-  const vessel   = document.getElementById('rfVessel').value.trim();
-  const dept     = document.getElementById('rfDept').value;
-  const item     = document.getElementById('rfItem').value.trim();
-  const desc     = document.getElementById('rfDesc').value.trim();
-  const priority = document.querySelector('input[name="rfPriority"]:checked')?.value || 'medium';
-  const safety   = document.getElementById('rfSafetyRisk').checked;
-  const officer  = document.getElementById('rfOfficer').value.trim();
+// Edit / reassign (non-status fields). Every changed field is logged from → to.
+function repairEdit(id, changes, opts) {
+  opts = opts || {};
+  const req = getRepair(id);
+  if (!req) return { ok: false };
+  const built = RW.buildEdit(req, changes, opts, currentActor(), serverTs(), newPushKey());
+  if (!built.ok || built.empty) return built;
+  _applyLocal(req, built.patch, built.histKey, built.historyEntry);
+  writeRepair(id, built.updates).catch(() => {});
+  if (!opts.skipTaskPush) _pushRepairEditToTask(req, built.changes);
+  _openRepairDetailIds.add(id);
+  _afterRepairChange(id);
+  return built;
+}
 
-  if (!vessel || !dept || !item || !desc || !officer) {
-    showRepairToast('⚠️ Please complete all required fields.', 'repair');
+// Row action dispatcher (buttons + "More…" menu)
+function repairDoAction(id, to) {
+  const req = getRepair(id); if (!req) return;
+  const from = repairStatus(req);
+  if (to === 'approved' && from === 'pending') return repairApprove(id);
+  if (to === 'closed') return openServiceTicketDialog(id);
+  transitionRepair(id, to, { source: 'repairs' });
+}
+
+// ── Approve: create (or reuse) the Fleet View task, then link it ────
+let _pendingRepairApprovalId = null;
+let _repairApprovalSaving = false;
+
+function repairApprove(id) {
+  const req = getRepair(id); if (!req) return;
+  // Re-approval after a revert/reinstate reuses the existing task — never duplicates it.
+  if (req.convertedTaskId && findTaskById(req.convertedTaskId, req.convertedVesselId)) {
+    transitionRepair(id, 'approved', { source: 'repairs' });
+    // the existing task goes back to "Not Started"
     return;
   }
-
-  const record = {
-    id:          uid(),
-    vessel, department: dept, item, description: desc,
-    priority, safetyRisk: safety, officer,
-    status:      'pending',
-    submittedAt: Date.now(),
-    convertedTaskId: null,
-    statusUpdates: []
-  };
-
-  const btn = document.getElementById('repairSubmitBtn');
-  btn.disabled = true;
-  btn.innerHTML = '⏳ Submitting…';
-
-  // Try Firebase first, fall back to local
-  if (db) {
-    db.ref('fleet_repairs/' + record.id).set(record)
-      .then(() => {
-        _finalizeRepairSubmit(record, btn);
-      })
-      .catch(err => {
-        console.warn('Firebase write failed, saving locally:', err);
-        _finalizeRepairSubmit(record, btn, true);
-      });
-  } else {
-    _finalizeRepairSubmit(record, btn, true);
-  }
+  repairApproveViaModal(id);
 }
 
-function _finalizeRepairSubmit(record, btn, localOnly) {
-  if (!state.repairRequests) state.repairRequests = [];
-  // Avoid duplicate if listener already added it
-  if (!state.repairRequests.find(r => r.id === record.id)) {
-    state.repairRequests.unshift(record);
+function repairApproveViaModal(repairId) {
+  const req = getRepair(repairId);
+  if (!req) return;
+  const vessel = (state.vessels || []).find(v => v.name === req.vessel);
+  if (!vessel) {
+    if (confirm('"' + req.vessel + '" is not set up as a vessel in Fleet View, so a tracker task can\'t be created.\n\nApprove this request without a tracker task?')) {
+      transitionRepair(repairId, 'approved', { source: 'repairs' });
+    }
+    return;
   }
-  _knownRepairIds.add(record.id);
+  _pendingRepairApprovalId = repairId;
+  state.activeVesselId = vessel.id;
+  saveLocal();
+
+  editingTaskId = null;
+  document.getElementById('taskModalTitle').textContent = 'Approve → Add to Tracker';
+  document.getElementById('tName').value = '[REPAIR] ' + (req.item || '');
+  document.getElementById('tAssign').value = (req.assignee && req.assignee.name) || req.officer || '';
+  document.getElementById('tAssignEmail').value = (req.assignee && req.assignee.email) || '';
+  document.getElementById('tStatus').value = 'notstarted';
+  document.getElementById('tPriority').value = req.priority || 'medium';
+  document.getElementById('tPct').value = '0';
+  document.getElementById('tStart').value = new Date().toISOString().slice(0, 10);
+  document.getElementById('tEnd').value = req.dueDate || '';
+  document.getElementById('tNotes').value = req.description || '';
+  document.getElementById('tParentId').value = '';
+  document.getElementById('tEditId').value = '';
+  document.getElementById('tRecurring').checked = false;
+  document.getElementById('recurringGroup').style.display = 'block';
+  document.getElementById('pctLockNote').textContent = '';
+  renderTaskStatusUpdatesPanel(null);
+
+  const existingBanner = document.getElementById('repairApprovalBanner');
+  if (existingBanner) existingBanner.remove();
+  const banner = document.createElement('div');
+  banner.id = 'repairApprovalBanner';
+  banner.className = 'repair-approval-banner';
+  banner.innerHTML = '<strong style="color:var(--teal);">Approving Repair Request ' + escHtml(trackingIdOf(req)) + '</strong><br>'
+    + 'Vessel: <strong>' + escHtml(req.vessel) + '</strong> · Dept: <strong>' + escHtml(req.department || '—') + '</strong><br>'
+    + 'Assign an owner and set the due date, then click <b>Save Task</b>. The request is only approved once you save.'
+    + '<div style="margin-top:8px;"><button type="button" class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" onclick="repairApproveWithoutTask()">Approve without a tracker task</button></div>';
+  const modalEl = document.querySelector('#taskModal .modal');
+  if (modalEl) modalEl.insertBefore(banner, modalEl.querySelector('.form-group'));
+  openModal('taskModal');
+}
+
+function _clearApprovalUi() {
+  _pendingRepairApprovalId = null;
+  const banner = document.getElementById('repairApprovalBanner');
+  if (banner) banner.remove();
+  document.getElementById('taskModalTitle').textContent = 'Add Task';
+}
+
+function repairApproveWithoutTask() {
+  const id = _pendingRepairApprovalId;
+  closeModal('taskModal'); // cleanup via the override below
+  if (id) transitionRepair(id, 'approved', { source: 'repairs' });
+}
+
+// Hook into saveTask: approve + link to the EXACT task just created.
+const _origSaveTask = saveTask;
+saveTask = function () {
+  const capturedRepairId = _pendingRepairApprovalId;
+  if (capturedRepairId) _repairApprovalSaving = true;
+  let ok;
+  try { ok = _origSaveTask(); } finally { _repairApprovalSaving = false; }
+  if (!capturedRepairId) return ok;
+  if (!ok) return ok; // validation failed — modal stays open, approval still pending
+
+  const req = getRepair(capturedRepairId);
+  const found = findTaskById(_lastSavedTaskId);
+  if (req && found) {
+    const t = found.task;
+    const prevA = req.assignee || {};
+    const newAssignee = RW.cleanObj({ name: t.assignee, email: t.assigneeEmail, type: prevA.type || 'crew', company: prevA.company });
+    const changes = {};
+    if (!RW.sameValue(req.assignee, newAssignee)) changes.assignee = { from: req.assignee || null, to: newAssignee };
+    if (!RW.sameValue(req.dueDate, t.endDate)) changes.dueDate = { from: req.dueDate || null, to: t.endDate || null };
+    if (!RW.sameValue(req.priority, t.priority)) changes.priority = { from: req.priority || null, to: t.priority };
+    changes.convertedTaskId = { from: req.convertedTaskId || null, to: t.id };
+    const extra = { convertedTaskId: t.id, convertedVesselId: found.vessel.id, convertedAssignee: t.assignee || null };
+    Object.keys(changes).forEach(k => { if (k !== 'convertedTaskId') extra[k] = changes[k].to; });
+    transitionRepair(capturedRepairId, 'approved', { extra, changes, source: 'approval' });
+  }
+  _clearApprovalUi();
+  return ok;
+};
+
+// Clean up if the approval modal is cancelled; treat closing the comment modal as Cancel.
+const _origCloseModal = closeModal;
+closeModal = function (id) {
+  if (id === 'repairCommentModal' && _rcm) { cancelRepairComment(); return; }
+  _origCloseModal(id);
+  if (id === 'taskModal' && _pendingRepairApprovalId && !_repairApprovalSaving) _clearApprovalUi();
+};
+
+// ── Repair → linked task ─────────────────────────────────────────────
+function _pushRepairStatusToTask(req, from, to) {
+  const f = findTaskById(req.convertedTaskId, req.convertedVesselId);
+  if (!f) return;
+  const t = f.task, prev = t.status;
+  const next = RW.taskStatusForRepair(to);
+  if (!next) return;
+  t.status = next;
+  if (next === 'complete') { t.pct = 100; if (prev !== 'complete') t.completedAt = new Date().toISOString(); }
+  else { t.completedAt = null; if (to === 'pending') t.pct = 0; }
+  const tag = '[CANCELLED] ';
+  if (to === 'cancelled' && !(t.name || '').startsWith(tag)) t.name = tag + (t.name || '');
+  if (from === 'cancelled' && (t.name || '').startsWith(tag)) t.name = t.name.slice(tag.length);
+  if (t.parentId) recalcParentFor(f.vessel, t.parentId);
   saveState();
-
-  btn.innerHTML = '✅ Submitted!';
-  updateRepairBadge();
-
-  // Notification
-  const isUrgent = record.priority === 'critical' || record.priority === 'high' || record.safetyRisk;
-  const variant = record.priority === 'critical' ? 'critical' : 'repair';
-  showRepairToast(`🛠️ New Repair Request Submitted by ${record.vessel} 🛠️`, variant);
-  if (isUrgent) playRepairChime(record.priority);
-
-  setTimeout(() => {
-    closeRepairForm();
-    if (currentView === 'repairs') renderRepairView();
-    if (currentView === 'dashboard') renderDashboard();
-  }, 900);
+  _rerenderTaskViews();
 }
+
+function _pushRepairEditToTask(req, changes) {
+  if (!changes) return;
+  const f = findTaskById(req.convertedTaskId, req.convertedVesselId);
+  if (!f) return;
+  const t = f.task;
+  let assigneeChanged = false;
+  if (changes.assignee) {
+    const a = req.assignee || {};
+    assigneeChanged = (t.assignee || '') !== (a.name || '') || (t.assigneeEmail || '') !== (a.email || '');
+    t.assignee = a.name || '';
+    t.assigneeEmail = a.email || '';
+  }
+  if (changes.priority) t.priority = req.priority;
+  if (changes.dueDate) t.endDate = req.dueDate || '';
+  if (changes.item && (t.name || '').indexOf('[REPAIR]') >= 0) t.name = t.name.replace(/\[REPAIR\].*$/, '[REPAIR] ' + req.item);
+  saveState();
+  _rerenderTaskViews();
+  if (assigneeChanged && emailConfig.enabled && emailConfig.alertAssign && t.assigneeEmail) {
+    sendTaskEmail('Task Assigned', t, f.vessel);
+  }
+}
+
+// ── Linked task → repair (any Fleet View / Completed-view action) ────
+function _snapshotLinkedTasks() {
+  return (state.repairRequests || []).filter(r => r.convertedTaskId).map(r => {
+    const f = findTaskById(r.convertedTaskId, r.convertedVesselId);
+    if (!f) return null;
+    const t = f.task;
+    return { repairId: r.id, taskId: t.id, vesselId: f.vessel.id, status: t.status || 'notstarted', pct: t.pct,
+             completedAt: t.completedAt || null, assignee: t.assignee || '', assigneeEmail: t.assigneeEmail || '',
+             priority: t.priority || 'medium', endDate: t.endDate || '', name: t.name };
+  }).filter(Boolean);
+}
+
+function _pushTaskChangesToRepairs(before) {
+  before.forEach(b => {
+    const req = getRepair(b.repairId);
+    if (!req || req.convertedTaskId !== b.taskId) return;
+    const f = findTaskById(b.taskId, b.vesselId);
+    if (!f) {
+      repairEdit(req.id, { convertedTaskId: null, convertedVesselId: null },
+        { allowAnyField: true, type: 'unlink', reason: 'Linked tracker task "' + (b.name || '') + '" was deleted in Fleet View', source: 'task', skipTaskPush: true });
+      return;
+    }
+    const t = f.task;
+    const changes = {};
+    if ((t.assignee || '') !== b.assignee || (t.assigneeEmail || '') !== b.assigneeEmail) {
+      changes.assignee = Object.assign({}, req.assignee || { type: 'crew' }, { name: t.assignee || '', email: t.assigneeEmail || '' });
+    }
+    if ((t.priority || 'medium') !== b.priority) changes.priority = t.priority;
+    if ((t.endDate || '') !== b.endDate) changes.dueDate = t.endDate || null;
+    if (Object.keys(changes).length) {
+      repairEdit(req.id, changes, { source: 'task', skipTaskPush: true, type: changes.assignee && Object.keys(changes).length === 1 ? 'assign' : 'edit' });
+    }
+
+    if ((t.status || 'notstarted') === b.status) return;
+    const cur = repairStatus(req);
+    const target = RW.repairStatusForTask(t.status, cur);
+    if (!target) return;
+    const revert = () => {
+      const ff = findTaskById(b.taskId, b.vesselId); if (!ff) return;
+      Object.assign(ff.task, { status: b.status, pct: b.pct, completedAt: b.completedAt });
+      if (ff.task.parentId) recalcParentFor(ff.vessel, ff.task.parentId);
+      saveState(); _rerenderTaskViews();
+    };
+    if (!RW.canTransition(cur, target)) {
+      revert();
+      showRepairToast('⛔ Repair ' + trackingIdOf(req) + ' is ' + RW.shortLabel(cur) + ' — it can\'t go to ' + RW.shortLabel(target) + '. Task change undone.', 'critical');
+      return;
+    }
+    if (RW.needsReason(cur, target) || target === 'hold') {
+      openRepairCommentModal({ repairId: req.id, from: cur, to: target, opts: { source: 'task' }, onCancel: revert,
+        context: 'You changed the linked Fleet View task "' + (t.name || '') + '". The repair request needs a reason for this move — or Cancel to undo the task change.' });
+      return;
+    }
+    transitionRepair(req.id, target, { source: 'task' });
+  });
+}
+
+// Wrap every user action that can change a task, so linked repairs follow.
+['saveTask', 'cycleStatus', 'toggleCheck', 'restoreTask', 'restoreCompletedTask',
+ 'toggleCompletedCheckFromGlobal', 'cyclePriority', 'deleteTask', 'deleteCompletedTask'].forEach(fn => {
+  const orig = window[fn];
+  if (typeof orig !== 'function') return;
+  window[fn] = function () {
+    const before = _snapshotLinkedTasks();
+    const res = orig.apply(this, arguments);
+    try { _pushTaskChangesToRepairs(before); } catch (e) { console.warn('Task→repair sync failed:', e); }
+    return res;
+  };
+});
+
+// ══════════════════════════════════════════════════════
+//  COMMENT / REASON MODAL (shared by all reason-required actions)
+// ══════════════════════════════════════════════════════
+let _rcm = null;
+const _rcmQueue = [];
+
+function openCommentModal(cfg) {
+  if (_rcm) { _rcmQueue.push(cfg); return; }
+  _rcm = cfg;
+  document.getElementById('rcmTitle').textContent = cfg.title || 'Add comment';
+  document.getElementById('rcmContext').innerHTML = cfg.contextHtml || '';
+  const holdGroup = document.getElementById('rcmHoldGroup');
+  holdGroup.style.display = cfg.showHold ? '' : 'none';
+  if (cfg.showHold) {
+    const sel = document.getElementById('rcmHoldCat');
+    sel.innerHTML = '<option value="">— Select —</option>' + Object.keys(RW.HOLD_CATEGORIES)
+      .map(k => '<option value="' + k + '">' + escHtml(RW.HOLD_CATEGORIES[k]) + '</option>').join('');
+    sel.value = cfg.holdCategory || '';
+  }
+  document.getElementById('rcmReasonLabel').textContent = cfg.reasonLabel || (cfg.required ? 'Reason / comment *' : 'Comment (optional)');
+  const ta = document.getElementById('rcmReason');
+  ta.value = cfg.defaultReason || '';
+  ta.placeholder = cfg.placeholder || 'Why is this change being made? This is recorded permanently in the audit trail.';
+  document.getElementById('rcmErr').textContent = '';
+  document.getElementById('rcmActor').textContent = currentActor().name;
+  document.getElementById('rcmConfirm').textContent = cfg.confirmLabel || 'Confirm';
+  openModal('repairCommentModal');
+  setTimeout(() => ta.focus(), 60);
+}
+
+function _nextComment() { if (_rcmQueue.length) setTimeout(() => openCommentModal(_rcmQueue.shift()), 250); }
+
+function cancelRepairComment() {
+  const c = _rcm; _rcm = null;
+  _origCloseModal('repairCommentModal');
+  if (c && c.onCancel) c.onCancel();
+  _nextComment();
+}
+
+function confirmRepairComment() {
+  const c = _rcm; if (!c) return;
+  const reason = document.getElementById('rcmReason').value.trim();
+  const holdCat = c.showHold ? document.getElementById('rcmHoldCat').value : '';
+  const err = document.getElementById('rcmErr');
+  if (c.showHold && !holdCat) { err.textContent = 'Select a hold category.'; return; }
+  if (c.required && !reason) { err.textContent = 'A reason is required for this change.'; return; }
+  _rcm = null;
+  _origCloseModal('repairCommentModal');
+  c.onConfirm(reason, holdCat);
+  _nextComment();
+}
+
+function openRepairCommentModal(o) {
+  const req = getRepair(o.repairId); if (!req) return;
+  const rule = RW.getTransition(o.from, o.to) || {};
+  const badge = s => '<span class="rstat rstat-' + s + '">' + escHtml(RW.shortLabel(s)) + '</span>';
+  openCommentModal({
+    title: (rule.label || 'Change status') + ' — ' + trackingIdOf(req),
+    contextHtml: '<div class="rcm-move">' + badge(o.from) + '<span class="rcm-arrow">→</span>' + badge(o.to) + '</div>'
+      + '<div class="rcm-item"><b>' + escHtml(req.item || '') + '</b> · ' + escHtml(req.vessel || '') + '</div>'
+      + (o.context ? '<div class="rcm-note">' + escHtml(o.context) + '</div>' : ''),
+    showHold: o.to === 'hold',
+    holdCategory: (o.opts && o.opts.holdCategory) || '',
+    required: RW.needsReason(o.from, o.to),
+    confirmLabel: rule.label || 'Confirm',
+    onConfirm: (reason, holdCat) => {
+      const opts = Object.assign({}, o.opts || {}, { reason: reason });
+      if (o.to === 'hold') opts.holdCategory = holdCat;
+      if (!transitionRepair(o.repairId, o.to, opts) && o.onCancel) o.onCancel();
+    },
+    onCancel: o.onCancel
+  });
+}
+
+// ══════════════════════════════════════════════════════
+//  EDIT / REASSIGN MODAL
+// ══════════════════════════════════════════════════════
+function openRepairEditModal(id) {
+  const req = getRepair(id); if (!req) return;
+  const a = req.assignee || {};
+  document.getElementById('reId').value = id;
+  document.getElementById('reTitle').textContent = 'Edit / Reassign — ' + trackingIdOf(req);
+  document.getElementById('reItem').value = req.item || '';
+  const dept = document.getElementById('reDept');
+  if (req.department && ![...dept.options].some(o => o.value === req.department)) {
+    dept.insertAdjacentHTML('beforeend', '<option value="' + escHtml(req.department) + '">' + escHtml(req.department) + '</option>');
+  }
+  dept.value = req.department || '';
+  document.getElementById('reDesc').value = req.description || '';
+  document.getElementById('rePriority').value = req.priority || 'medium';
+  document.getElementById('reSafety').checked = !!req.safetyRisk;
+  document.getElementById('reDue').value = req.dueDate || '';
+  document.getElementById('reAssignName').value = a.name || req.convertedAssignee || '';
+  document.getElementById('reAssignEmail').value = a.email || '';
+  document.getElementById('reAssignType').value = a.type || 'crew';
+  document.getElementById('reAssignCompany').value = a.company || '';
+  document.getElementById('reParts').value = req.partsRequired || '';
+  document.getElementById('reReason').value = '';
+  document.getElementById('reErr').textContent = '';
+  document.getElementById('reLinkNote').textContent = req.convertedTaskId && findTaskById(req.convertedTaskId, req.convertedVesselId)
+    ? 'Owner, priority and due date changes are copied to the linked Fleet View task.' : '';
+  onRepairAssignTypeChange();
+  openModal('repairEditModal');
+}
+
+function onRepairAssignTypeChange() {
+  const isC = document.getElementById('reAssignType').value === 'contractor';
+  document.getElementById('reCompanyGroup').style.display = isC ? '' : 'none';
+}
+
+function saveRepairEdit() {
+  const id = document.getElementById('reId').value;
+  const req = getRepair(id); if (!req) return;
+  const err = document.getElementById('reErr');
+  const item = document.getElementById('reItem').value.trim();
+  const desc = document.getElementById('reDesc').value.trim();
+  const email = document.getElementById('reAssignEmail').value.trim();
+  if (!item || !desc) { err.textContent = 'Item and description are required.'; return; }
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { err.textContent = 'Assignee email looks invalid.'; return; }
+  const type = document.getElementById('reAssignType').value;
+  const changes = {
+    item: item,
+    department: document.getElementById('reDept').value,
+    description: desc,
+    priority: document.getElementById('rePriority').value,
+    safetyRisk: document.getElementById('reSafety').checked,
+    dueDate: document.getElementById('reDue').value || null,
+    partsRequired: document.getElementById('reParts').value,
+    assignee: RW.cleanObj({
+      name: document.getElementById('reAssignName').value.trim(),
+      email: email, type: type,
+      company: type === 'contractor' ? document.getElementById('reAssignCompany').value.trim() : ''
+    })
+  };
+  // A bare type with no name means "unassigned"
+  if (changes.assignee && !changes.assignee.name && !changes.assignee.email) changes.assignee = null;
+  const onlyAssignee = Object.keys(changes).every(k => k === 'assignee' || RW.sameValue(req[k], changes[k]));
+  const built = repairEdit(id, changes, {
+    reason: document.getElementById('reReason').value,
+    type: onlyAssignee ? 'assign' : 'edit', source: 'repairs'
+  });
+  if (built.empty) { showRepairToast('No changes to save.', null); closeModal('repairEditModal'); return; }
+  if (!built.ok) { err.textContent = built.error || 'Could not save.'; return; }
+  closeModal('repairEditModal');
+  showRepairToast('✏️ ' + trackingIdOf(req) + ' updated (' + Object.keys(built.changes).map(k => RW.FIELD_LABELS[k] || k).join(', ') + ')', 'teal');
+}
+
+function repairSetArchived(id, archived) {
+  const req = getRepair(id); if (!req) return;
+  if (archived && RW.isOpen(repairStatus(req))) { showRepairToast('Only Closed or Cancelled requests can be archived.', null); return; }
+  repairEdit(id, { archived: archived ? true : null }, { allowAnyField: true, type: 'edit', source: 'repairs' });
+  showRepairToast(archived ? '🗂 Archived' : '↩ Restored from archive', null);
+}
+
+// ── Open / Close submission form ──────────────────────
+// New requests are raised from the vessel portal (vesselrepair.html).
+function openRepairSubmitForm() {
+  showRepairToast('ℹ️ New repair requests are raised from the vessel portal (vesselrepair.html).', null);
+}
+function closeRepairForm() {}
 
 // ── Filter state ──────────────────────────────────────
 function setRepairFilter(type, val, el) {
@@ -2976,34 +3601,28 @@ function renderRepairView() {
 }
 
 function renderRepairKpis() {
-  const all = state.repairRequests || [];
-  const pending  = all.filter(r => r.status === 'pending').length;
-  const critical = all.filter(r => r.priority === 'critical' && r.status === 'pending').length;
-  const safety   = all.filter(r => r.safetyRisk && r.status !== 'archived').length;
-  const approved = all.filter(r => r.status === 'approved').length;
-  const archived = all.filter(r => r.status === 'archived').length;
-
-  document.getElementById('repairKpiStrip').innerHTML = `
-    <div class="repair-kpi rkpi-red">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M12 2L1 21h22L12 2zm0 3.5L20.5 19h-17L12 5.5zm-1 5.5v4h2v-4h-2zm0 6v2h2v-2h-2z"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${critical}</div><div class="repair-kpi-lbl">Critical Pending</div></div>
-    </div>
-    <div class="repair-kpi rkpi-amber">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${pending}</div><div class="repair-kpi-lbl">Awaiting Review</div></div>
-    </div>
-    <div class="repair-kpi rkpi-red">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${safety}</div><div class="repair-kpi-lbl">Safety / Op Risk</div></div>
-    </div>
-    <div class="repair-kpi rkpi-teal">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${approved}</div><div class="repair-kpi-lbl">Approved / Active</div></div>
-    </div>
-    <div class="repair-kpi rkpi-gray">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="M20 6h-2.18c.07-.44.18-.88.18-1.33 0-2.58-2.09-4.67-4.67-4.67-1.29 0-2.4.52-3.24 1.35L9 2.67 7.91 1.34C7.07.52 5.96 0 4.67 0 2.09 0 0 2.09 0 4.67c0 .45.1.89.18 1.33H0v12h20V6zm-8.5-3.92c.28-.27.67-.44 1.08-.44C13.51 1.64 14.36 2.49 14.36 3.5c0 .35-.1.64-.27.9L11.5 7H10l2.5-3.17V2.08zM5.56 2.64C5.28 2.37 4.89 2.2 4.5 2.2c-.98 0-1.81.85-1.81 1.84 0 .35.1.64.27.9L5.5 8H4l-1.5-2.19-.27-.37C2.09 5.21 2 4.92 2 4.67 2 3.65 2.85 2.8 3.86 2.8c.41 0 .8.17 1.08.44L6 4.31 5.56 2.64zM18 16H2V8h16v8z"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${archived}</div><div class="repair-kpi-lbl">Archived / Done</div></div>
+  const all = (state.repairRequests || []).filter(r => !r.archived);
+  const st = r => repairStatus(r);
+  const pending  = all.filter(r => st(r) === 'pending').length;
+  const critical = all.filter(r => r.priority === 'critical' && st(r) === 'pending').length;
+  const safety   = all.filter(r => r.safetyRisk && RW.isOpen(st(r))).length;
+  const active   = all.filter(r => st(r) === 'approved' || st(r) === 'in_progress').length;
+  const hold     = all.filter(r => st(r) === 'hold').length;
+  const verify   = all.filter(r => st(r) === 'completed').length;
+  const overdue  = all.filter(isRepairOverdue).length;
+  const card = (cls, val, lbl, icon) => `
+    <div class="repair-kpi ${cls}">
+      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="${icon}"/></svg></div>
+      <div class="repair-kpi-body"><div class="repair-kpi-val">${val}</div><div class="repair-kpi-lbl">${lbl}</div></div>
     </div>`;
+  document.getElementById('repairKpiStrip').innerHTML =
+    card('rkpi-red', critical, 'Critical Pending', 'M12 2L1 21h22L12 2zm0 3.5L20.5 19h-17L12 5.5zm-1 5.5v4h2v-4h-2zm0 6v2h2v-2h-2z') +
+    card('rkpi-amber', pending, 'Awaiting Review', 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z') +
+    card('rkpi-red', safety, 'Safety / Op Risk (open)', 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z') +
+    card('rkpi-teal', active, 'Approved / In Progress', 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z') +
+    card('rkpi-gray', hold, 'On Hold', 'M6 19h4V5H6v14zm8-14v14h4V5h-4z') +
+    card('rkpi-teal', verify, 'Awaiting Verification', 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z') +
+    card('rkpi-red', overdue, 'Overdue', 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z');
 }
 
 function populateRepairVesselFilter() {
@@ -3015,18 +3634,26 @@ function populateRepairVesselFilter() {
     vessels.map(v => `<option value="${escHtml(v)}"${v===currentVal?' selected':''}>${escHtml(v)}</option>`).join('');
 }
 
+const _ACTION_CLASS = { approved:'ract-approve', in_progress:'ract-start', completed:'ract-complete', closed:'ract-close', hold:'ract-hold', pending:'ract-hold', cancelled:'ract-delete' };
+
 function renderRepairTable() {
   const tbody = document.getElementById('repairTableBody');
   const emptyEl = document.getElementById('repairEmpty');
   if (!tbody) return;
 
   const vesselFilter = document.getElementById('repairVesselFilter')?.value || 'all';
+  const f = repairFilter.status;
   let rows = (state.repairRequests || []).filter(r => {
-    if (repairFilter.status !== 'all' && r.status !== repairFilter.status) return false;
+    const st = repairStatus(r);
+    if (f === 'archived') { if (!r.archived) return false; }
+    else if (r.archived) return false;
+    else if (f === 'open') { if (!RW.isOpen(st)) return false; }
+    else if (f === 'overdue') { if (!isRepairOverdue(r)) return false; }
+    else if (f !== 'all' && st !== f) return false;
     if (repairFilter.priority && r.priority !== repairFilter.priority) return false;
     if (vesselFilter !== 'all' && r.vessel !== vesselFilter) return false;
     return true;
-  });
+  }).sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
 
   if (!rows.length) {
     tbody.innerHTML = '';
@@ -3041,81 +3668,107 @@ function renderRepairTable() {
     medium:   '<span class="rpri rpri-medium">■ Medium</span>',
     low:      '<span class="rpri rpri-low">▼ Low</span>'
   };
-  const STAT_MAP = {
-    pending:  '<span class="rstat rstat-pending">Pending</span>',
-    approved: '<span class="rstat rstat-approved">Approved</span>',
-    hold:     '<span class="rstat rstat-hold">On Hold</span>',
-    closed:   '<span class="rstat rstat-closed">Closed</span>',
-    archived: '<span class="rstat rstat-archived">Archived</span>'
-  };
 
   tbody.innerHTML = rows.map(r => {
+    const st = repairStatus(r);
+    const tid = trackingIdOf(r);
     const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
     const risk = r.safetyRisk ? '<span class="risk-flag">⚠ RISK</span>' : '<span style="color:var(--text-dim);font-size:12px;">—</span>';
-    // Generate tracking ID for legacy requests that don't have one
-    if (!r.trackingId) r.trackingId = generateTrackingId(r);
-    const trackingBadge = `<span class="tracking-badge">${escHtml(r.trackingId)}</span>`;
-    const approveBtn = (r.status==='pending'||r.status==='hold') && r.status!=='closed'
-      ? `<button class="ract-btn ract-approve" onclick="event.stopPropagation();repairAction('${r.id}','approve')">✅ Approve</button>` : '';
-    const holdBtn = r.status==='pending'
-      ? `<button class="ract-btn ract-hold" onclick="event.stopPropagation();repairAction('${r.id}','hold')">⏸ Hold</button>` : '';
-    const closeBtn = (r.status==='approved'||r.status==='pending'||r.status==='hold')
-      ? `<button class="ract-btn ract-close" onclick="event.stopPropagation();repairAction('${r.id}','close')">🔒 Close</button>` : '';
-    const archiveBtn = r.status!=='archived' && r.status!=='closed'
-      ? `<button class="ract-btn ract-archive" onclick="event.stopPropagation();repairAction('${r.id}','archive')">🗂 Archive</button>` : '';
-    const deleteBtn = `<button class="ract-btn ract-delete" onclick="event.stopPropagation();repairDelete('${r.id}')" title="Delete">🗑</button>`;
-    const printBtn  = `<button class="ract-btn ract-print"  onclick="event.stopPropagation();printRepairTicket('${r.id}')" title="Print service ticket">🖨</button>`;
+    const owner = assigneeName(r);
+    const overdue = isRepairOverdue(r);
+    const ownerCell = `<div style="font-size:12px;font-weight:500;">${owner ? escHtml(owner) : '<span style="color:var(--text-dim);">Unassigned</span>'}</div>
+      <div class="rdue${overdue ? ' rdue-over' : ''}">${r.dueDate ? (overdue ? '⚠ ' : '') + 'Due ' + fmtDue(r.dueDate) : 'No due date'}</div>`;
+    const statusCell = `<span class="rstat rstat-${st}">${escHtml(RW.shortLabel(st))}</span>`
+      + (st === 'hold' && r.holdCategory ? `<div class="rstat-sub">${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || r.holdCategory)}</div>` : '')
+      + (st === 'completed' && r.completedFromVessel ? '<div class="rstat-sub">Reported by vessel</div>' : '');
 
-    return `<tr style="cursor:pointer;" onclick="toggleRepairDetail('${r.id}')">
+    const targets = RW.allowedTargets(st);
+    const primaryBtns = targets.filter(t => t.primary).map(t =>
+      `<button class="ract-btn ${_ACTION_CLASS[t.to] || ''}" onclick="event.stopPropagation();repairDoAction('${r.id}','${t.to}')">${RW.STATUS_META[t.to].icon} ${escHtml(t.label)}</button>`).join('');
+    const others = targets.filter(t => !t.primary);
+    const moreSel = others.length ? `<select class="ract-more" title="More status changes" onclick="event.stopPropagation()" onchange="event.stopPropagation();const v=this.value;this.value='';if(v)repairDoAction('${r.id}',v);">
+        <option value="">More…</option>${others.map(t => `<option value="${t.to}">${escHtml(t.label)}${t.reason ? ' ✎' : ''}</option>`).join('')}</select>` : '';
+    const editBtn = RW.isOpen(st)
+      ? `<button class="ract-btn ract-edit" onclick="event.stopPropagation();openRepairEditModal('${r.id}')" title="Edit details / reassign">✎ Edit / Reassign</button>` : '';
+    const archiveBtn = !RW.isOpen(st)
+      ? `<button class="ract-btn ract-archive" onclick="event.stopPropagation();repairSetArchived('${r.id}',${r.archived ? 'false' : 'true'})">${r.archived ? '↩ Unarchive' : '🗂 Archive'}</button>` : '';
+    const printBtn = `<button class="ract-btn ract-print" onclick="event.stopPropagation();printRepairTicket('${r.id}')" title="Print service ticket">🖨</button>`;
+
+    const linked = r.convertedTaskId ? findTaskById(r.convertedTaskId, r.convertedVesselId) : null;
+    const a = r.assignee || {};
+    const detail = (lbl, val, full) => `<div class="rdl-item"${full ? ' style="grid-column:1/-1;"' : ''}><div class="rdl-label">${lbl}</div><div class="rdl-val">${val}</div></div>`;
+
+    return `<tr class="${overdue ? 'repair-row-overdue' : ''}" style="cursor:pointer;" onclick="toggleRepairDetail('${r.id}')">
       <td style="text-align:center;">
         <button class="icon-btn" onclick="event.stopPropagation();toggleRepairDetail('${r.id}')" title="View details" style="font-size:10px;">▼</button>
       </td>
-      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;">${trackingBadge}</td>
+      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;"><span class="tracking-badge">${escHtml(tid)}</span></td>
       <td style="font-weight:600;color:var(--teal);">${escHtml(r.vessel||'—')}</td>
       <td style="font-size:12px;color:var(--text-sec);">${escHtml(r.department||'—')}</td>
       <td style="font-weight:500;">${escHtml(r.item||'—')}</td>
-      <td>${PRI_MAP[r.priority]||r.priority}</td>
+      <td>${PRI_MAP[r.priority]||escHtml(r.priority||'—')}</td>
       <td>${risk}</td>
       <td style="font-size:12px;">${escHtml(r.officer||'—')}</td>
       <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;color:var(--text-sec);">${ts}</td>
-      <td>${STAT_MAP[r.status]||r.status}</td>
-      <td><div class="repair-actions">${approveBtn}${holdBtn}${closeBtn}${archiveBtn}${printBtn}${deleteBtn}</div></td>
+      <td>${ownerCell}</td>
+      <td>${statusCell}</td>
+      <td><div class="repair-actions">${primaryBtns}${moreSel}${editBtn}${archiveBtn}${printBtn}</div></td>
     </tr>
     <tr class="repair-detail-row" id="rdetail-${r.id}" style="display:${_openRepairDetailIds.has(r.id) ? 'table-row' : 'none'};">
-      <td colspan="11" class="repair-detail-cell">
+      <td colspan="12" class="repair-detail-cell">
         <div class="repair-detail-inner">
-          <div class="rdl-item"><div class="rdl-label">Tracking #</div><div class="rdl-val" style="font-family:var(--font-mono,'DM Mono',monospace);font-weight:700;color:var(--teal);">${escHtml(r.trackingId)}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Vessel</div><div class="rdl-val">${escHtml(r.vessel||'—')}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Department</div><div class="rdl-val">${escHtml(r.department||'—')}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Item / Equipment</div><div class="rdl-val">${escHtml(r.item||'—')}</div></div>
-          <div class="rdl-item" style="grid-column:1/-1;"><div class="rdl-label">Full Description</div><div class="rdl-val" style="line-height:1.6;white-space:pre-wrap;">${escHtml(r.description||'—')}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Priority</div><div class="rdl-val">${PRI_MAP[r.priority]||r.priority}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Safety / Op Risk</div><div class="rdl-val">${r.safetyRisk?'<span style="color:var(--red);font-weight:700;">⚠️ YES — Escalated</span>':'No'}</div></div>
-          <div class="rdl-item"><div class="rdl-label">Submitted By</div><div class="rdl-val">${escHtml(r.officer||'—')}</div></div>
-          ${r.convertedTaskId?`<div class="rdl-item"><div class="rdl-label">Linked Task</div><div class="rdl-val" style="color:var(--teal);font-weight:600;">Linked to project task ✓ (ID: ${r.convertedTaskId.slice(0,8)}…)</div></div>`:''}
-          ${r.convertedAssignee?`<div class="rdl-item"><div class="rdl-label">Assigned Owner</div><div class="rdl-val">${escHtml(r.convertedAssignee)}</div></div>`:''}
-          ${r.closedAt?`<div class="rdl-item"><div class="rdl-label">Closed</div><div class="rdl-val" style="color:var(--text-sec);font-size:12px;">${new Date(r.closedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})}</div></div>`:''}
-          <div class="rdl-item" style="grid-column:1/-1;">
-            ${renderStatusUpdatesBlock(r)}
-          </div>
+          ${detail('Tracking #', `<span style="font-family:var(--font-mono,'DM Mono',monospace);font-weight:700;color:var(--teal);">${escHtml(tid)}</span>`)}
+          ${detail('Vessel', escHtml(r.vessel||'—'))}
+          ${detail('Department', escHtml(r.department||'—'))}
+          ${detail('Item / Equipment', escHtml(r.item||'—'))}
+          ${detail('Full Description', `<span style="line-height:1.6;white-space:pre-wrap;">${escHtml(r.description||'—')}</span>`, true)}
+          ${detail('Priority', PRI_MAP[r.priority]||escHtml(r.priority||'—'))}
+          ${detail('Safety / Op Risk', r.safetyRisk?'<span style="color:var(--red);font-weight:700;">⚠️ YES — Escalated</span>':'No')}
+          ${detail('Submitted By', escHtml(r.officer||'—'))}
+          ${detail('Status', `${escHtml(RW.label(st))}${r.statusChangedBy ? `<div style="font-size:11px;color:var(--text-dim);">by ${escHtml(r.statusChangedBy)} · ${fmtDateTime(r.statusChangedAt)}</div>` : ''}`)}
+          ${detail('Assigned To', owner ? `${escHtml(owner)}${a.company ? ' — ' + escHtml(a.company) : ''}<div style="font-size:11px;color:var(--text-dim);">${escHtml(RW.ASSIGNEE_TYPES[a.type] || '')}${a.email ? ' · ' + escHtml(a.email) : ''}</div>` : '<span style="color:var(--text-dim);">Unassigned</span>')}
+          ${detail('Due Date', `<span class="${overdue ? 'rdue-over' : ''}">${fmtDue(r.dueDate)}${overdue ? ' — OVERDUE' : ''}</span>`)}
+          ${r.partsRequired ? detail('Parts Required', `<span style="white-space:pre-wrap;">${escHtml(r.partsRequired)}</span>`, true) : ''}
+          ${st === 'hold' ? detail('Hold Reason', `<b>${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || 'Other')}</b>${r.holdReason ? ' — ' + escHtml(r.holdReason) : ''}`, true) : ''}
+          ${st === 'cancelled' && r.cancelReason ? detail('Cancellation Reason', escHtml(r.cancelReason), true) : ''}
+          ${r.convertedTaskId ? detail('Linked Task', linked
+              ? `<span style="color:var(--teal);font-weight:600;">✓ ${escHtml(linked.task.name || '')}</span> <span style="font-size:11px;color:var(--text-dim);">(${escHtml(linked.vessel.name)} · ${escHtml(linked.task.status||'')})</span>`
+              : '<span style="color:var(--amber);">Linked task not found</span>') : ''}
+          ${r.completedAt ? detail('Completed', `${fmtDateTime(r.completedAt)}${r.completedBy ? ' · ' + escHtml(r.completedBy) : ''}`) : ''}
+          ${r.closedAt ? detail('Closed / Verified', `${fmtDateTime(r.closedAt)}${r.closedBySupervisor ? ' · ' + escHtml(r.closedBySupervisor) : ''}`) : ''}
+          <div class="rdl-item" style="grid-column:1/-1;">${renderStatusUpdatesBlock(r)}</div>
+          <div class="rdl-item" style="grid-column:1/-1;">${renderRepairHistoryBlock(r)}</div>
         </div>
       </td>
     </tr>`;
   }).join('');
 }
 
+// ── Audit trail (append-only history) ─────────────────
+function renderRepairHistoryBlock(r) {
+  const items = RW.listHistory(r.history).reverse();
+  const body = items.length
+    ? `<div class="audit-trail">${items.map(h => `
+        <div class="audit-item audit-${escHtml(h.type || '')}">
+          <div class="audit-when">${fmtDateTime(h.ts)}</div>
+          <div class="audit-who">${escHtml(h.actor || 'Unknown')}</div>
+          <div class="audit-what">${escHtml(RW.describeHistory(h))}</div>
+        </div>`).join('')}</div>`
+    : `<div class="status-update-empty">No recorded history yet (requests created before the audit trail was introduced start here).</div>`;
+  return `<div class="rdl-label" style="margin-bottom:6px;">Audit Trail <span style="text-transform:none;letter-spacing:0;color:var(--text-dim);font-weight:400;">— permanent record, newest first</span></div>${body}`;
+}
+
 // ── Status Updates (dated progress log for open tasks) ─────────
-// Renders the history + "add update" input inside a repair's detail panel.
 function renderStatusUpdatesBlock(r) {
-  const updates = (r.statusUpdates || []).slice().sort((a,b)=>a.ts-b.ts);
-  const isOpen = r.status !== 'closed' && r.status !== 'archived';
+  const updates = RW.listUpdates(r.statusUpdates);
+  const isOpen = RW.isOpen(repairStatus(r));
 
   const historyHtml = updates.length
     ? `<div class="status-update-list">${updates.map(u => `
-        <div class="status-update-item">
-          <div class="status-update-date">${formatUpdateTimestamp(u.ts)}</div>
-          <div class="status-update-text">${escHtml(u.text)}</div>
-          ${isOpen ? `<button class="status-update-del" title="Remove update" onclick="event.stopPropagation();deleteStatusUpdate('${r.id}','${u.id}')">✕</button>` : ''}
+        <div class="status-update-item${u.retracted ? ' retracted' : ''}">
+          <div class="status-update-date">${formatUpdateTimestamp(u.ts)}${u.by ? ' · ' + escHtml(u.by) : ''}</div>
+          <div class="status-update-text">${escHtml(u.text)}${u.retracted ? `<div class="status-update-retract-note">Retracted by ${escHtml(u.retracted.by || '—')} — ${escHtml(u.retracted.reason || '')}</div>` : ''}</div>
+          ${isOpen && !u.retracted ? `<button class="status-update-del" title="Retract this entry (kept in the audit trail)" onclick="event.stopPropagation();retractStatusUpdate('${r.id}','${escHtml(u.key)}')">✕</button>` : ''}
         </div>`).join('')}</div>`
     : `<div class="status-update-empty">No status updates logged yet.</div>`;
 
@@ -3134,66 +3787,66 @@ function renderStatusUpdatesBlock(r) {
   `;
 }
 
-// Friendly "15 Jul, 10:30" style timestamp for status update entries
 function formatUpdateTimestamp(ts) {
   return new Date(ts).toLocaleString('en-GB', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
 }
 
-// Append a new dated status update to a repair request
 function addStatusUpdate(repairId) {
-  const req = (state.repairRequests || []).find(r => r.id === repairId);
+  const req = getRepair(repairId);
   if (!req) return;
   const input = document.getElementById('su-input-' + repairId);
   if (!input) return;
   const text = input.value.trim();
   if (!text) return;
-
-  if (!req.statusUpdates) req.statusUpdates = [];
-  const update = { id: uid(), ts: Date.now(), text };
-  req.statusUpdates.push(update);
-
-  if (db) db.ref('fleet_repairs/' + req.id + '/statusUpdates').set(req.statusUpdates);
-  saveState();
-
+  const a = currentActor();
+  const key = newPushKey(), hk = newPushKey();
+  const entry = { id: key, ts: serverTs(), text: text, by: a.name, uid: a.uid };
+  const updates = {};
+  updates['statusUpdates/' + key] = entry;
+  updates['history/' + hk] = RW.historyEntry(a, 'progress', { text: text }, serverTs());
+  _applyLocal(req, { ['statusUpdates/' + key]: Object.assign({}, entry, { ts: Date.now() }) }, hk,
+              RW.historyEntry(a, 'progress', { text: text }, Date.now()));
+  writeRepair(repairId, updates).catch(() => {});
   input.value = '';
-  _openRepairDetailIds.add(repairId); // keep the panel open after re-render
-  if (currentView === 'repairs') renderRepairView();
-  _refreshTaskModalIfLinkedRepair(repairId);
-  showRepairToast('📝 Status update logged for ' + (req.trackingId || req.item || 'task'), 'teal');
+  _openRepairDetailIds.add(repairId);
+  _afterRepairChange(repairId);
+  showRepairToast('📝 Status update logged for ' + trackingIdOf(req), 'teal');
 }
 
-// Remove a status update (e.g. to correct a mistaken entry)
-function deleteStatusUpdate(repairId, updateId) {
-  const req = (state.repairRequests || []).find(r => r.id === repairId);
-  if (!req || !req.statusUpdates) return;
-  req.statusUpdates = req.statusUpdates.filter(u => u.id !== updateId);
-
-  if (db) db.ref('fleet_repairs/' + req.id + '/statusUpdates').set(req.statusUpdates);
-  saveState();
-
-  _openRepairDetailIds.add(repairId);
-  if (currentView === 'repairs') renderRepairView();
-  _refreshTaskModalIfLinkedRepair(repairId);
+// Entries are never deleted — they are marked as retracted, with a reason.
+function retractStatusUpdate(repairId, key) {
+  const req = getRepair(repairId); if (!req) return;
+  const u = RW.listUpdates(req.statusUpdates).find(x => x.key === key); if (!u) return;
+  openCommentModal({
+    title: 'Retract progress note — ' + trackingIdOf(req),
+    contextHtml: '<div class="rcm-note">"' + escHtml(u.text) + '"</div>',
+    required: true, confirmLabel: 'Retract',
+    onConfirm: reason => {
+      const a = currentActor();
+      const hk = newPushKey();
+      const updates = {};
+      updates['statusUpdates/' + key + '/retracted'] = { ts: serverTs(), by: a.name, uid: a.uid, reason: reason };
+      updates['history/' + hk] = RW.historyEntry(a, 'progress_retract', { text: u.text, reason: reason }, serverTs());
+      _applyLocal(req, { ['statusUpdates/' + key + '/retracted']: { ts: Date.now(), by: a.name, uid: a.uid, reason: reason } }, hk,
+                  RW.historyEntry(a, 'progress_retract', { text: u.text, reason: reason }, Date.now()));
+      writeRepair(repairId, updates).catch(() => {});
+      _openRepairDetailIds.add(repairId);
+      _afterRepairChange(repairId);
+    }
+  });
 }
 
 // ══════════════════════════════════════════════════════
 //  FLEET VIEW: STATUS UPDATES (shared with Repair Requests)
 // ══════════════════════════════════════════════════════
-// A Fleet View task that originated from an approved repair request shares
-// its statusUpdates log with that repair request record (same array, same
-// Firebase path, same renderer) — there is only ever one copy of the data,
-// so edits from either view are immediately visible in both. A task that
-// was added manually in Fleet View (never linked to a repair) keeps its own
-// progress log directly on the task record instead.
+// A Fleet View task that originated from an approved repair request shows
+// that repair's progress log (same record, same renderer). Standalone tasks
+// keep their own log on the task record.
 
-// Find the repair request record linked to a given Fleet task, if any.
 function getLinkedRepairForTask(taskId) {
   return (state.repairRequests || []).find(r => r.convertedTaskId === taskId);
 }
 
-// Populate/refresh the Status Updates panel inside the Task modal.
-// Pass null/undefined to hide it (e.g. while adding a brand-new task that
-// doesn't have an ID yet).
 function renderTaskStatusUpdatesPanel(taskId) {
   const wrap = document.getElementById('taskStatusUpdatesWrap');
   if (!wrap) return;
@@ -3201,10 +3854,9 @@ function renderTaskStatusUpdatesPanel(taskId) {
 
   const linkedRepair = getLinkedRepairForTask(taskId);
   if (linkedRepair) {
-    // Same record + same renderer as the Repair Request view — true shared
-    // data source, so this is automatically kept in sync.
     wrap.style.display = 'block';
-    wrap.innerHTML = renderStatusUpdatesBlock(linkedRepair);
+    wrap.innerHTML = `<div class="linked-repair-note">🔗 Linked to repair request <b>${escHtml(trackingIdOf(linkedRepair))}</b> — status, owner, priority and due date stay in sync.</div>`
+      + renderStatusUpdatesBlock(linkedRepair);
     return;
   }
 
@@ -3215,9 +3867,6 @@ function renderTaskStatusUpdatesPanel(taskId) {
   wrap.innerHTML = renderTaskOwnStatusUpdatesBlock(task);
 }
 
-// If the Task modal is currently open on the task linked to this repair,
-// refresh its panel too — keeps Fleet View and Repair Requests visually
-// unified the instant an update is added/removed from either side.
 function _refreshTaskModalIfLinkedRepair(repairId) {
   const modal = document.getElementById('taskModal');
   if (!modal || !modal.classList.contains('open')) return;
@@ -3227,8 +3876,6 @@ function _refreshTaskModalIfLinkedRepair(repairId) {
   if (linked && linked.id === repairId) renderTaskStatusUpdatesPanel(openTaskId);
 }
 
-// Renderer for standalone tasks (no linked repair request) — same look and
-// behaviour as renderStatusUpdatesBlock(), backed by task.statusUpdates.
 function renderTaskOwnStatusUpdatesBlock(t) {
   const updates = (t.statusUpdates || []).slice().sort((a, b) => a.ts - b.ts);
   const isOpen = t.status !== 'complete';
@@ -3257,23 +3904,19 @@ function renderTaskOwnStatusUpdatesBlock(t) {
   `;
 }
 
-// Append a status update directly to a standalone Fleet task (no linked repair).
 function addTaskStatusUpdate(taskId) {
   const vessel = getActiveVessel(); if (!vessel) return;
   const task = (vessel.tasks || []).find(t => t.id === taskId); if (!task) return;
   const input = document.getElementById('tsu-input-' + taskId); if (!input) return;
   const text = input.value.trim(); if (!text) return;
-
   if (!task.statusUpdates) task.statusUpdates = [];
-  task.statusUpdates.push({ id: uid(), ts: Date.now(), text });
+  task.statusUpdates.push({ id: uid(), ts: Date.now(), text, by: currentActor().name });
   saveState();
-
   input.value = '';
   renderTaskStatusUpdatesPanel(taskId);
   showToast('📝 Status update logged');
 }
 
-// Remove a status update from a standalone Fleet task (no linked repair).
 function deleteTaskStatusUpdate(taskId, updateId) {
   const vessel = getActiveVessel(); if (!vessel) return;
   const task = (vessel.tasks || []).find(t => t.id === taskId); if (!task) return;
@@ -3283,14 +3926,13 @@ function deleteTaskStatusUpdate(taskId, updateId) {
   renderTaskStatusUpdatesPanel(taskId);
 }
 
-// Compile the dated status-update log (+ any final closing service notes) into
-// the chronological, bullet-point text that populates "Work Carried Out" on
-// the service ticket / final report.
+// "Work Carried Out" text for the service ticket — retracted entries excluded.
 function buildWorkCarriedOutText(req) {
-  const updates = (req.statusUpdates || []).slice().sort((a,b)=>a.ts-b.ts);
+  const updates = RW.listUpdates(req.statusUpdates).filter(u => !u.retracted);
   const lines = updates.map(u => `• ${formatUpdateTimestamp(u.ts)} — ${u.text}`);
   if (req.serviceNotes && req.serviceNotes.trim()) {
-    const label = req.closedAt ? `Final Summary (${formatUpdateTimestamp(req.closedAt)})` : 'Summary';
+    const when = req.completedAt || req.closedAt;
+    const label = when ? `Final Summary (${formatUpdateTimestamp(when)})` : 'Summary';
     lines.push(`• ${label} — ${req.serviceNotes.trim()}`);
   }
   return lines.join('\n');
@@ -3305,164 +3947,20 @@ function toggleRepairDetail(id) {
   else _openRepairDetailIds.delete(id);
 }
 
-// ── Approve repair → open taskModal pre-filled ────────
-// We store the pending repair ID so saveTask() can link back to it
-let _pendingRepairApprovalId = null;
-
-function repairApproveViaModal(repairId) {
-  const req = (state.repairRequests||[]).find(r => r.id === repairId);
-  if (!req) return;
-
-  // Ensure tracking ID is set
-  if (!req.trackingId) { req.trackingId = generateTrackingId(req); saveState(); }
-
-  _pendingRepairApprovalId = repairId;
-
-  // Pre-fill task modal fields
-  editingTaskId = null;
-  document.getElementById('taskModalTitle').textContent = 'Approve → Add to Tracker';
-  document.getElementById('tName').value = '[REPAIR] ' + (req.item || '');
-  document.getElementById('tAssign').value = req.officer || '';
-  document.getElementById('tAssignEmail').value = '';
-  document.getElementById('tStatus').value = 'notstarted';
-  document.getElementById('tPriority').value = req.priority || 'medium';
-  document.getElementById('tPct').value = '0';
-  document.getElementById('tStart').value = new Date().toISOString().slice(0, 10);
-  document.getElementById('tEnd').value = '';
-  document.getElementById('tNotes').value = req.description || '';
-  document.getElementById('tParentId').value = '';
-  document.getElementById('tEditId').value = '';
-  document.getElementById('tRecurring').checked = false;
-  document.getElementById('recurringGroup').style.display = 'block';
-  document.getElementById('pctLockNote').textContent = '';
-  renderTaskStatusUpdatesPanel(null);
-
-  // Pre-select the vessel in the active vessel context so saveTask() targets correctly
-  const vessel = state.vessels.find(v => v.name === req.vessel);
-  if (vessel) {
-    state.activeVesselId = vessel.id;
-    saveState();
-  }
-
-  // Show info banner inside modal
-  const existingBanner = document.getElementById('repairApprovalBanner');
-  if (existingBanner) existingBanner.remove();
-  const banner = document.createElement('div');
-  banner.id = 'repairApprovalBanner';
-  banner.style.cssText = 'background:rgba(0,168,150,0.07);border:1px solid var(--border-hi);border-radius:6px;padding:10px 14px;font-size:12px;color:var(--text-sec);margin-bottom:14px;line-height:1.6;';
-  banner.innerHTML = '<strong style="color:var(--teal);">Approving Repair Request ' + escHtml(req.trackingId) + '</strong><br>'
-    + 'Vessel: <strong>' + escHtml(req.vessel) + '</strong> · Dept: <strong>' + escHtml(req.department) + '</strong><br>'
-    + 'Assign an owner and set dates, then click Save Task to place it into the tracker.';
-  const modalEl = document.querySelector('#taskModal .modal');
-  if (modalEl) modalEl.insertBefore(banner, modalEl.querySelector('.form-group'));
-
-  openModal('taskModal');
-}
-
-// ── Hook into saveTask to link back to repair request ─
-let _repairApprovalSaving = false; // Guard: prevent closeModal cleanup during saveTask
-const _origSaveTask = saveTask;
-saveTask = function() {
-  // Capture BEFORE _origSaveTask() runs, because closeModal() (called inside
-  // _origSaveTask) would otherwise clear _pendingRepairApprovalId too early.
-  const capturedRepairId = _pendingRepairApprovalId;
-  if (capturedRepairId) _repairApprovalSaving = true; // Suppress cleanup in closeModal override
-  _origSaveTask();
-  _repairApprovalSaving = false;
-  if (capturedRepairId) {
-    const req = (state.repairRequests||[]).find(r => r.id === capturedRepairId);
-    if (req) {
-      // Status is already 'approved' (set immediately on button click)
-      // Just link the newly created task back to this repair request
-      const vessel = getActiveVessel();
-      if (vessel && vessel.tasks && vessel.tasks.length) {
-        const lastTask = vessel.tasks[vessel.tasks.length - 1];
-        req.convertedTaskId = lastTask.id;
-        req.convertedAssignee = lastTask.assignee || '';
-      }
-      if (db && req.convertedTaskId) {
-        db.ref('fleet_repairs/'+capturedRepairId+'/convertedTaskId').set(req.convertedTaskId);
-      }
-      saveState();
-      updateRepairBadge();
-      if (currentView === 'repairs') renderRepairView();
-      showRepairToast('\u2705 Repair ' + req.trackingId + ' linked to tracker', 'teal');
-    }
-    _pendingRepairApprovalId = null;
-    // Remove banner
-    const banner = document.getElementById('repairApprovalBanner');
-    if (banner) banner.remove();
-    document.getElementById('taskModalTitle').textContent = 'Add Task';
-  }
-};
-
-// Also clean up if modal is cancelled
-const _origCloseModal = closeModal;
-closeModal = function(id) {
-  _origCloseModal(id);
-  // Only clean up if the modal was cancelled — NOT if saveTask() triggered the close
-  if (id === 'taskModal' && _pendingRepairApprovalId && !_repairApprovalSaving) {
-    _pendingRepairApprovalId = null;
-    const banner = document.getElementById('repairApprovalBanner');
-    if (banner) banner.remove();
-    document.getElementById('taskModalTitle').textContent = 'Add Task';
-  }
-};
-
-// ── Manager actions ───────────────────────────────────
-function repairAction(id, action) {
-  if (!state.repairRequests) return;
-  const req = state.repairRequests.find(r => r.id === id);
-  if (!req) return;
-
-  if (action === 'approve') {
-    // Set status to approved immediately, regardless of task creation
-    req.status = 'approved';
-    if (!req.trackingId) { req.trackingId = generateTrackingId(req); }
-    if (db) db.ref('fleet_repairs/'+id+'/status').set('approved');
-    saveState();
-    updateRepairBadge();
-    renderRepairView();
-    showRepairToast('\u2705 Repair ' + req.trackingId + ' approved', 'teal');
-    // Then optionally open the task modal to link it to the tracker
-    repairApproveViaModal(id);
-    return;
-
-  } else if (action === 'hold') {
-    req.status = 'hold';
-    if (db) db.ref('fleet_repairs/'+id+'/status').set('hold');
-    showRepairToast('\u23f8 Request placed on hold', 'repair');
-
-  } else if (action === 'close') {
-    // Open the service ticket dialog instead of a bare confirm
-    openServiceTicketDialog(id);
-    return; // dialog's confirmCloseRepair() handles persistence
-
-  } else if (action === 'archive') {
-    req.status = 'archived';
-    if (db) db.ref('fleet_repairs/'+id+'/status').set('archived');
-    showRepairToast('\uD83D\uDDC2 Request archived', null);
-  }
-
-  saveState();
-  updateRepairBadge();
-  renderRepairView();
-  if (currentView === 'dashboard') renderDashboard();
-}
-
+// Hard delete is no longer offered: every request carries an append-only
+// audit trail. Use "Cancel Request" (with a reason) and then Archive.
 function repairDelete(id) {
-  if (!confirm('Permanently delete this repair request?')) return;
-  state.repairRequests = (state.repairRequests||[]).filter(r => r.id !== id);
-  _knownRepairIds.delete(id);
-  if (db) db.ref('fleet_repairs/'+id).remove();
-  saveState();
-  updateRepairBadge();
-  renderRepairView();
-  showToast('Deleted ✓');
+  showRepairToast('Requests can\'t be deleted — use "Cancel Request" (More…), then Archive.', null);
+}
+
+// Kept for backward compatibility with any old inline handlers.
+function repairAction(id, action) {
+  const map = { approve: 'approved', hold: 'hold', close: 'closed' };
+  if (action === 'archive') return repairSetArchived(id, true);
+  if (map[action]) repairDoAction(id, map[action]);
 }
 
 // ── Patch renderDashboard to show pending repair alerts ──
-// We wrap the existing renderDashboard to append repair data after it runs
 const _origRenderDashboard = renderDashboard;
 renderDashboard = function() {
   _origRenderDashboard();
@@ -3472,8 +3970,8 @@ renderDashboard = function() {
 function _appendRepairDashboardSection() {
   const dv = document.getElementById('dashboardView');
   if (!dv) return;
-  const pending = (state.repairRequests||[]).filter(r => r.status === 'pending');
-  if (!pending.length) return; // don't append section if nothing pending
+  const pending = (state.repairRequests||[]).filter(r => repairStatus(r) === 'pending' && !r.archived);
+  if (!pending.length) return;
 
   const rows = pending.slice(0, 8).map(r => {
     const PRI_COL = { critical:'var(--red)', high:'var(--red)', medium:'var(--amber)', low:'var(--green)' };
@@ -3512,129 +4010,91 @@ function _appendRepairDashboardSection() {
   dv.appendChild(section);
 }
 
-// ── Auto-close repair when linked task hits 100% ────────
-function _checkRepairAutoClose(taskId, pct) {
-  if (!taskId || pct < 100) return;
-  const req = (state.repairRequests||[]).find(r => r.convertedTaskId === taskId && r.status !== 'closed');
-  if (!req) return;
-  req.status = 'closed';
-  req.closedAt = Date.now();
-  if (db) { db.ref('fleet_repairs/'+req.id+'/status').set('closed'); db.ref('fleet_repairs/'+req.id+'/closedAt').set(req.closedAt); }
-  saveState();
-  updateRepairBadge();
-  showRepairToast('\uD83D\uDD12 Repair ' + req.trackingId + ' auto-closed — task 100% complete', 'teal');
-  if (currentView === 'repairs') renderRepairView();
-  // Offer the service ticket dialog after auto-close
-  setTimeout(() => openServiceTicketDialog(req.id), 400);
-}
-
-// Patch updateTaskPct so auto-close fires when a task reaches 100%
-if (typeof updateTaskPct === 'function') {
-  const _origUpdateTaskPct = updateTaskPct;
-  updateTaskPct = function(taskId, pct) {
-    _origUpdateTaskPct(taskId, pct);
-    _checkRepairAutoClose(taskId, pct);
-  };
-}
-
 // ── Generate Repair Report (Excel) ───────────────────
 function generateRepairReport() {
   const requests = state.repairRequests || [];
   if (!requests.length) {
-    showRepairToast('\u2139\uFE0F No repair requests to export.', null);
+    showRepairToast('ℹ️ No repair requests to export.', null);
     return;
   }
 
   const headers = [
     'Tracking #', 'Vessel', 'Department', 'Item / Equipment',
     'Priority', 'Safety Risk', 'Submitted By', 'Date Submitted',
-    'Status', 'Assigned Owner', 'Linked Task ID', 'Closed At'
+    'Status', 'Hold Category', 'Assigned Owner', 'Owner Type', 'Due Date', 'Overdue',
+    'Linked Task ID', 'Completed At', 'Closed At', 'Archived'
   ];
-
   const priLabel = { critical:'Critical', high:'High', medium:'Medium', low:'Low' };
-  const statusLabel = { pending:'Pending', approved:'Approved', hold:'On Hold', closed:'Closed', archived:'Archived' };
+  const fmt = ts => ts ? new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
 
   const buildRow = r => {
-    if (!r.trackingId) r.trackingId = generateTrackingId(r);
-    const submitted = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
-    const closedAt  = r.closedAt   ? new Date(r.closedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
+    const st = repairStatus(r);
     return [
-      r.trackingId||'—', r.vessel||'—', r.department||'—', r.item||'—',
-      priLabel[r.priority]||r.priority||'—',
-      r.safetyRisk ? 'YES' : 'No',
-      r.officer||'—', submitted,
-      statusLabel[r.status]||r.status||'—',
-      r.convertedAssignee||'—', r.convertedTaskId||'—', closedAt
+      trackingIdOf(r), r.vessel||'—', r.department||'—', r.item||'—',
+      priLabel[r.priority]||r.priority||'—', r.safetyRisk ? 'YES' : 'No',
+      r.officer||'—', fmt(r.submittedAt),
+      RW.label(st), st === 'hold' ? (RW.HOLD_CATEGORIES[r.holdCategory] || '') : '',
+      assigneeName(r)||'—', (r.assignee && RW.ASSIGNEE_TYPES[r.assignee.type]) || '—',
+      r.dueDate || '—', isRepairOverdue(r) ? 'YES' : '',
+      r.convertedTaskId||'—', fmt(r.completedAt), fmt(r.closedAt), r.archived ? 'Yes' : ''
     ];
   };
-
-  const colWidths = [
-    {wch:14},{wch:20},{wch:14},{wch:32},
-    {wch:11},{wch:12},{wch:24},{wch:20},
-    {wch:11},{wch:22},{wch:38},{wch:20}
-  ];
+  const colWidths = [{wch:16},{wch:20},{wch:14},{wch:32},{wch:10},{wch:11},{wch:22},{wch:20},
+                     {wch:30},{wch:24},{wch:22},{wch:22},{wch:12},{wch:9},{wch:24},{wch:20},{wch:20},{wch:9}];
 
   const wb = XLSX.utils.book_new();
-
-  // Sheet 1: All Requests
   const ws = XLSX.utils.aoa_to_sheet([headers, ...requests.map(buildRow)]);
   ws['!cols'] = colWidths;
   XLSX.utils.book_append_sheet(wb, ws, 'All Requests');
 
-  // Sheet 2: Open Requests (pending / hold / approved)
-  const openRows = requests.filter(r => r.status==='pending'||r.status==='hold'||r.status==='approved');
+  const openRows = requests.filter(r => RW.isOpen(repairStatus(r)));
   if (openRows.length) {
     const wsOpen = XLSX.utils.aoa_to_sheet([headers, ...openRows.map(buildRow)]);
     wsOpen['!cols'] = colWidths;
     XLSX.utils.book_append_sheet(wb, wsOpen, 'Open Requests');
   }
 
-  // Sheet 3: Summary
-  const total    = requests.length;
-  const pending  = requests.filter(r=>r.status==='pending').length;
-  const approved = requests.filter(r=>r.status==='approved').length;
-  const closed   = requests.filter(r=>r.status==='closed').length;
-  const critical = requests.filter(r=>r.priority==='critical').length;
-  const safetyRiskCount = requests.filter(r=>r.safetyRisk).length;
-  const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'});
+  // Audit trail sheet — every recorded change, for ISM / class audits.
+  const auditRows = [['Tracking #', 'Vessel', 'Item', 'Date / Time (UTC)', 'By', 'Change']];
+  requests.forEach(r => RW.listHistory(r.history).forEach(h => {
+    auditRows.push([trackingIdOf(r), r.vessel || '', r.item || '', h.ts ? new Date(h.ts).toISOString().replace('T',' ').slice(0,16) : '', h.actor || '', RW.describeHistory(h)]);
+  }));
+  const wsAudit = XLSX.utils.aoa_to_sheet(auditRows);
+  wsAudit['!cols'] = [{wch:16},{wch:18},{wch:28},{wch:18},{wch:22},{wch:90}];
+  XLSX.utils.book_append_sheet(wb, wsAudit, 'Audit Trail');
 
+  const total = requests.length;
+  const count = s => requests.filter(r => repairStatus(r) === s).length;
+  const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'});
   const vesselBreakdown = Object.entries(
     requests.reduce((acc,r)=>{ if(r.vessel){ acc[r.vessel]=(acc[r.vessel]||0)+1; } return acc; },{})
   ).sort((a,b)=>b[1]-a[1]);
 
-  const statusBreakdown = Object.entries(
-    requests.reduce((acc,r)=>{ acc[r.status]=(acc[r.status]||0)+1; return acc; },{})
-  );
-
   const summaryData = [
     ['VesselTrack — Repair Requests Report'],
     ['Generated', today],
+    ['Generated by', currentActor().name],
     [''],
     ['OVERVIEW'],
-    ['Total Requests',    total],
-    ['Pending Review',    pending],
-    ['Approved / Active', approved],
-    ['Closed',            closed],
-    ['Critical Priority', critical],
-    ['Safety / Op Risk',  safetyRiskCount],
-    [''],
-    ['STATUS BREAKDOWN'],
-    ...statusBreakdown.map(([k,v]) => [statusLabel[k]||k, v]),
+    ['Total Requests', total],
+    ...RW.STATUSES.map(s => [RW.label(s), count(s)]),
+    ['Overdue (open)', requests.filter(isRepairOverdue).length],
+    ['Critical Priority', requests.filter(r=>r.priority==='critical').length],
+    ['Safety / Op Risk', requests.filter(r=>r.safetyRisk).length],
     [''],
     ['VESSEL BREAKDOWN'],
     ...vesselBreakdown.map(([k,v]) => [k, v])
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryData);
-  wsSummary['!cols'] = [{wch:26},{wch:16}];
+  wsSummary['!cols'] = [{wch:36},{wch:16}];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
 
   const filename = 'RepairReport_' + new Date().toISOString().slice(0,10) + '.xlsx';
   XLSX.writeFile(wb, filename);
-  showRepairToast('\uD83D\uDCC5 Report exported: ' + filename, 'teal');
+  showRepairToast('📅 Report exported: ' + filename, 'teal');
 }
 
-// ── Init: set up repairs listener if db is already connected ──
-if (db) initRepairsListener();
+// Repairs listener starts after sign-in (see _startOfficeSync).
 
 // ── Update badge on init ──
 updateRepairBadge();
@@ -3670,36 +4130,35 @@ let _pendingCloseRepairId = null;
 
 // Open the service ticket close dialog
 function openServiceTicketDialog(repairId) {
-  const req = (state.repairRequests || []).find(r => r.id === repairId);
+  const req = getRepair(repairId);
   if (!req) return;
+  const st = repairStatus(req);
+  if (st !== 'completed') {
+    showRepairToast('ℹ️ Only Completed requests can be verified & closed. Mark it Completed first.', null);
+    return;
+  }
   _pendingCloseRepairId = repairId;
 
-  if (!req.trackingId) { req.trackingId = generateTrackingId(req); saveState(); }
-
   const priLabel = { critical:'Critical', high:'High', medium:'Medium', low:'Low' };
-  const ts = req.submittedAt ? new Date(req.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
-  const closedAt = new Date().toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
-
-  document.getElementById('st-trackingNum').textContent = req.trackingId;
+  document.getElementById('st-trackingNum').textContent = trackingIdOf(req);
   document.getElementById('st-vessel').textContent = req.vessel || '—';
   document.getElementById('st-dept').textContent = req.department || '—';
   document.getElementById('st-item').textContent = req.item || '—';
   document.getElementById('st-priority').textContent = priLabel[req.priority] || (req.priority || '—');
   document.getElementById('st-safety').textContent = req.safetyRisk ? '⚠️ YES — Safety / Op Risk' : 'No';
   document.getElementById('st-submittedBy').textContent = req.officer || '—';
-  document.getElementById('st-dateSubmitted').textContent = ts;
-  document.getElementById('st-dateClose').textContent = closedAt;
+  document.getElementById('st-dateSubmitted').textContent = fmtDateTime(req.submittedAt);
+  document.getElementById('st-dateClose').textContent = fmtDateTime(Date.now());
   document.getElementById('st-description').textContent = req.description || '—';
-  document.getElementById('st-assignee').textContent = req.convertedAssignee || req.officer || '—';
+  document.getElementById('st-assignee').textContent = assigneeName(req) || req.officer || '—';
 
-  // Pre-fill "Work Carried Out" with the chronological status-update log so
-  // ongoing progress notes automatically merge into the closing report.
-  // The tech can edit/append a final summary line before confirming closure.
+  // Pre-fill "Work Carried Out" with the progress log + the completion report
+  // (from the vessel or the office), editable before verification.
   document.getElementById('st-workDone').value = buildWorkCarriedOutText(req);
   document.getElementById('st-partsUsed').value = req.partsUsed || '';
-  document.getElementById('st-techName').value = req.convertedAssignee || '';
-  document.getElementById('st-supervisorName').value = '';
-  document.getElementById('st-remarks').value = '';
+  document.getElementById('st-techName').value = req.completedBy || req.closedByTech || assigneeName(req) || '';
+  document.getElementById('st-supervisorName').value = currentActor().name;
+  document.getElementById('st-remarks').value = req.closingRemarks || '';
 
   const overlay = document.getElementById('serviceTicketOverlay');
   if (overlay) overlay.classList.add('open');
@@ -3711,44 +4170,30 @@ function closeServiceTicketDialog() {
   _pendingCloseRepairId = null;
 }
 
-// Confirm close and finalize the repair request
+// Verify & close: Completed → Closed, with the service-ticket fields written
+// in the same atomic update as the status change and audit entry.
 function confirmCloseRepair() {
   if (!_pendingCloseRepairId) return;
-  const req = (state.repairRequests || []).find(r => r.id === _pendingCloseRepairId);
-  if (req) {
-    req.status = 'closed';
-    req.closedAt = Date.now();
-    req.serviceNotes = document.getElementById('st-workDone').value;
-    req.partsUsed = document.getElementById('st-partsUsed').value;
-    req.closedByTech = document.getElementById('st-techName').value;
-    req.closedBySupervisor = document.getElementById('st-supervisorName').value;
-    req.closingRemarks = document.getElementById('st-remarks').value;
-    if (db) {
-      db.ref('fleet_repairs/' + req.id + '/status').set('closed');
-      db.ref('fleet_repairs/' + req.id + '/closedAt').set(req.closedAt);
-      db.ref('fleet_repairs/' + req.id + '/serviceNotes').set(req.serviceNotes || '');
-      db.ref('fleet_repairs/' + req.id + '/partsUsed').set(req.partsUsed || '');
-      db.ref('fleet_repairs/' + req.id + '/closedByTech').set(req.closedByTech || '');
-      db.ref('fleet_repairs/' + req.id + '/closedBySupervisor').set(req.closedBySupervisor || '');
-      db.ref('fleet_repairs/' + req.id + '/closingRemarks').set(req.closingRemarks || '');
-    }
-    saveState();
-    updateRepairBadge();
-    if (currentView === 'repairs') renderRepairView();
-    if (currentView === 'dashboard') renderDashboard();
-    showRepairToast('🔒 Repair ' + req.trackingId + ' closed & service ticket saved', 'teal');
-  }
-  closeServiceTicketDialog();
+  const id = _pendingCloseRepairId;
+  const supervisor = document.getElementById('st-supervisorName').value.trim();
+  if (!supervisor) { alert('Enter the name of the person verifying this repair.'); return; }
+  const extra = {
+    serviceNotes:       document.getElementById('st-workDone').value,
+    partsUsed:          document.getElementById('st-partsUsed').value,
+    closedByTech:       document.getElementById('st-techName').value,
+    closedBySupervisor: supervisor,
+    closingRemarks:     document.getElementById('st-remarks').value
+  };
+  const ok = transitionRepair(id, 'closed', { extra: extra, source: 'repairs' });
+  if (ok) closeServiceTicketDialog();
 }
 
 // Print service ticket for any repair (by id, or current dialog)
 function printRepairTicket(repairId) {
   const id = repairId || _pendingCloseRepairId;
   if (!id) return;
-  const req = (state.repairRequests || []).find(r => r.id === id);
+  const req = getRepair(id);
   if (!req) return;
-
-  if (!req.trackingId) { req.trackingId = generateTrackingId(req); saveState(); }
 
   const priLabel = { critical:'Critical', high:'High', medium:'Medium', low:'Low' };
   const ts = req.submittedAt ? new Date(req.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
@@ -3777,8 +4222,8 @@ function printRepairTicket(repairId) {
     <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:.7;margin-bottom:3px;font-family:monospace;">VesselTrack Fleet Management</div>
     <div style="font-size:26px;font-weight:700;letter-spacing:1px;line-height:1.1;">REPAIR SERVICE TICKET</div>
     <div style="margin-top:8px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
-      <span style="font-family:monospace;font-size:13px;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:3px 10px;">${escHtml(req.trackingId)}</span>
-      <span style="font-size:12px;opacity:.8;">Status: <strong>${req.status === 'closed' ? 'CLOSED' : 'PENDING CLOSE'}</strong></span>
+      <span style="font-family:monospace;font-size:13px;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:3px 10px;">${escHtml(trackingIdOf(req))}</span>
+      <span style="font-size:12px;opacity:.8;">Status: <strong>${escHtml(RW.label(repairStatus(req)).toUpperCase())}</strong></span>
     </div>
     <div style="display:flex;gap:24px;margin-top:14px;flex-wrap:wrap;">
       <div><div style="font-size:9px;letter-spacing:.1em;text-transform:uppercase;opacity:.65;">Vessel</div><div style="font-size:13px;font-weight:600;">${escHtml(req.vessel||'—')}</div></div>

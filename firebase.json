@@ -2,9 +2,17 @@
   "hosting": {
     "public": ".",
     "ignore": [
-      "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "database.rules.json",
+      "docs/**",
+      "firebase.json",
+      "package-lock.json",
+      "package.json",
+      "tests/**"
     ]
+  },
+  "database": {
+    "rules": "database.rules.json"
   }
 }

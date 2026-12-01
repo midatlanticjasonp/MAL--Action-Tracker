@@ -7,6 +7,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+<script src="repair-workflow.js"></script>
 <style>
   /* ── DESIGN TOKENS ── */
   :root {
@@ -559,6 +560,13 @@
   .status-badge.st-approved{background:rgba(37,99,235,.1);color:var(--blue);}
   .status-badge.st-hold{background:rgba(75,85,99,.1);color:var(--text-sec);}
   .status-badge.st-closed{background:rgba(22,163,74,.1);color:#16a34a;}
+  .status-badge.st-in_progress{background:rgba(0,168,150,.1);color:var(--teal);}
+  .status-badge.st-completed{background:rgba(124,58,237,.09);color:#7c3aed;}
+  .status-badge.st-cancelled{background:rgba(107,114,128,.1);color:#6b7280;}
+  .request-card-note{font-size:12px;margin:-2px 0 8px;padding:6px 9px;border-radius:6px;background:rgba(217,119,6,.08);color:#92400e;line-height:1.45;}
+  .request-card-note.info{background:rgba(124,58,237,.07);color:#5b21b6;}
+  .request-card-note.muted{background:rgba(107,114,128,.08);color:#4b5563;}
+  .request-card-owner{font-size:11.5px;color:var(--text-sec);margin-bottom:6px;}
 
   .request-list{display:flex;flex-direction:column;gap:10px;}
   .request-card{
@@ -1030,9 +1038,9 @@
     <div class="crm-header">
       <div class="crm-title">
         <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 15l-4-4 1.41-1.41L11 13.17l6.59-6.59L19 8l-8 8z"/></svg>
-        Close &amp; Report Work
+        Complete &amp; Report Work
       </div>
-      <div class="crm-subtitle">Confirm this item is complete and describe the work performed. This will close the request and notify the Fleet Manager.</div>
+      <div class="crm-subtitle">Confirm the work is complete and describe what was done. The Fleet Manager will review your report and verify / close the request.</div>
     </div>
     <div class="crm-body">
       <div class="crm-orig-panel">
@@ -1051,7 +1059,7 @@
       </div>
       <div class="form-row">
         <div class="form-group">
-          <label>Closed / Reported By <span class="req">*</span></label>
+          <label>Completed / Reported By <span class="req">*</span></label>
           <input type="text" class="form-control" id="crmClosedBy" placeholder="Full name">
           <div class="field-error" id="errCrmClosedBy">Please enter your name.</div>
         </div>
@@ -1065,7 +1073,7 @@
       <button class="crm-cancel-btn" onclick="closeCloseModal()">Cancel</button>
       <button class="crm-confirm-btn" id="crmConfirmBtn" onclick="confirmCloseFromVessel()">
         <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/></svg>
-        Close &amp; Save
+        Submit Completion
       </button>
     </div>
   </div>
@@ -1077,9 +1085,9 @@
     <div class="crm-header">
       <div class="crm-title">
         <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>
-        Closed Item Report
+        <span id="vrmTitleText">Closed Item Report</span>
       </div>
-      <div class="crm-subtitle">This request has been closed. Details below are read-only.</div>
+      <div class="crm-subtitle" id="vrmSubtitle">This request has been closed. Details below are read-only.</div>
     </div>
     <div class="crm-body">
       <div class="crm-orig-panel">
@@ -1126,16 +1134,43 @@ const FIREBASE_CONFIG = {
 
 // The same Firebase path the manager dashboard listens on
 const REPAIRS_PATH = 'fleet_repairs';
+const RW = window.RepairWorkflow;
 
 // ── Firebase state ────────────────────────────────────
-let db = null;
+let db = null, isOnline = false;
 
 // ── Pending queue (for offline resilience) ────────────
-const QUEUE_KEY = 'vt_repair_queue';
+// Each entry is a multi-path update { 'fleet_repairs/id/field': value, … }
+// so both new requests AND completions can be saved while offline.
+const QUEUE_KEY = 'vt_repair_queue_v2';
+const LEGACY_QUEUE_KEY = 'vt_repair_queue';
 
 function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
+function serverTs() { return firebase.database.ServerValue.TIMESTAMP; }
+function pushKey() { return db ? db.ref().push().key : ('local' + uid()); }
+
+// ══════════════════════════════════════════════════════
+//  VESSEL PIN LOCK
+//  Lightweight device-level access boundary — NOT a real
+//  security mechanism (anyone who reads this file's source
+//  can see it isn't enforced server-side). It's meant to
+//  stop casual mix-ups / browsing between vessels on a
+//  shared office computer, not a determined bypass.
+//  ⚠️ CHANGE THESE PINS before deploying to your vessels.
+// ══════════════════════════════════════════════════════
+const VESSEL_PINS = {
+  'MV Endeavor':  '1471',
+  'MV Mariner':   '2582',
+  'MV Navigator': '3693',
+  'MV Sentry':    '4714',
+  'MV Sentinel':  '5825',
+  'MV Scout':     '6936'
+};
+const VESSEL_LOCK_KEY = 'vesselRepairLock_v1';
+let unlockedVessel = null;   // the vessel this device is currently unlocked for
+let urlLockedVessel = null;  // vessel forced via ?vessel= URL param, if any
 
 // ══════════════════════════════════════════════════════
 //  FIREBASE INIT
@@ -1147,9 +1182,9 @@ function initFirebase() {
 
     // Connectivity check using .info/connected
     db.ref('.info/connected').on('value', snap => {
-      const online = !!snap.val();
-      setConnUI(online);
-      if (online) flushQueue();  // push any queued offline submissions
+      isOnline = !!snap.val();
+      setConnUI(isOnline);
+      if (isOnline) flushQueue();  // push any queued offline submissions
     });
   } catch (err) {
     console.error('Firebase init failed:', err);
@@ -1174,69 +1209,23 @@ function setConnUI(online) {
 
 // ══════════════════════════════════════════════════════
 //  VESSEL LIST
-//  Vessels are loaded from Firebase (manager's state).
-//  Falls back to a sensible static list if unreachable.
 // ══════════════════════════════════════════════════════
-const FALLBACK_VESSELS = [
-  'MV Endeavor', 'MV Mariner', 'MV Navigator',
-  'MV Sentry', 'MV Sentinel', 'MV Scout'
-];
+const FALLBACK_VESSELS = Object.keys(VESSEL_PINS);
 
-// ══════════════════════════════════════════════════════
-//  VESSEL PIN LOCK
-//  Lightweight device-level access boundary — NOT a real
-//  security mechanism (anyone who reads this file's source
-//  can see it isn't enforced server-side). It's meant to
-//  stop casual mix-ups / browsing between vessels on a
-//  shared office computer, not a determined bypass.
-//  ⚠️ CHANGE THESE PINS before deploying to your vessels.
-// ══════════════════════════════════════════════════════
-const VESSEL_PINS = {
-  'MV Endeavor':  '1471',
-  'MV Mariner':   '2582',
-  'MV Navigator': '3693',
-  'MV Sentry':    '4714',
-  'MV Sentinel':  '5825',
-  'MV Scout':     '6936'
-};
-const VESSEL_LOCK_KEY = 'vesselRepairLock_v1';
-let unlockedVessel = null;   // the vessel this device is currently unlocked for
-let urlLockedVessel = null;  // vessel forced via ?vessel= URL param, if any
-
+// A signed-in vessel only ever sees and submits for itself.
 function loadVessels() {
   const sel = document.getElementById('rfVessel');
   const trackSel = document.getElementById('trackVessel');
-
-  function populate(names) {
-    const opts = '<option value="">— Select vessel —</option>' +
-      names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
-    sel.innerHTML = opts;
-    trackSel.innerHTML = opts;
-
-    // If this device is locked to a vessel, force both selects to it
-    // and disable switching so a vessel only ever sees its own data.
-    if (unlockedVessel) {
-      sel.value = unlockedVessel;
-      sel.disabled = true;
-      trackSel.value = unlockedVessel;
-      trackSel.disabled = true;
-      onTrackVesselChange();
-    }
+  const names = unlockedVessel ? [unlockedVessel] : [];
+  const opts = '<option value="">— Select vessel —</option>' +
+    names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+  sel.innerHTML = opts;
+  trackSel.innerHTML = opts;
+  if (unlockedVessel) {
+    sel.value = unlockedVessel; sel.disabled = true;
+    trackSel.value = unlockedVessel; trackSel.disabled = true;
+    onTrackVesselChange();
   }
-
-  if (!db) { populate(FALLBACK_VESSELS); return; }
-
-  // Pull vessel names from the shared manager state in Firebase
-  db.ref('vesseltrack/fleet-main/vessels').once('value')
-    .then(snap => {
-      const vessels = snap.val();
-      if (vessels && Array.isArray(vessels) && vessels.length) {
-        populate(vessels.map(v => v.name || '').filter(Boolean));
-      } else {
-        populate(FALLBACK_VESSELS);
-      }
-    })
-    .catch(() => populate(FALLBACK_VESSELS));
 }
 
 // ══════════════════════════════════════════════════════
@@ -1254,9 +1243,9 @@ function showToast(msg, variant) {
 //  VALIDATION
 // ══════════════════════════════════════════════════════
 function escHtml(str) {
-  return String(str)
+  return String(str == null ? '' : str)
     .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 function setFieldError(id, errId, show) {
@@ -1303,31 +1292,87 @@ function validateForm() {
 // ══════════════════════════════════════════════════════
 //  OFFLINE QUEUE
 // ══════════════════════════════════════════════════════
-function enqueueRecord(record) {
-  try {
-    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-    q.push(record);
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
-  } catch(e) {}
+function readQueue() {
+  try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch (e) { return []; }
+}
+function writeQueue(q) { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) {} }
+
+function enqueueUpdate(label, updates, vessel) {
+  const q = readQueue();
+  q.push({ qid: uid(), label: label, vessel: vessel || unlockedVessel, updates: updates, queuedAt: Date.now() });
+  writeQueue(q);
 }
 
+// Convert v1 queue entries (whole records) into v2 multi-path updates.
+function migrateLegacyQueue() {
+  let old = [];
+  try { old = JSON.parse(localStorage.getItem(LEGACY_QUEUE_KEY) || '[]'); } catch (e) {}
+  if (!old.length) return;
+  old.forEach(rec => {
+    if (!rec || !rec.id) return;
+    rec = Object.assign({}, rec, { trackingId: rec.trackingId || RW.newTrackingId(rec.submittedAt) });
+    delete rec.convertedTaskId;
+    enqueueUpdate('New request ' + (rec.item || ''), buildCreateUpdates(rec, rec.officer), rec.vessel);
+  });
+  try { localStorage.removeItem(LEGACY_QUEUE_KEY); } catch (e) {}
+}
+
+let _flushing = false;
 function flushQueue() {
-  if (!db) return;
-  try {
-    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-    if (!q.length) return;
-    const remaining = [];
-    q.forEach(record => {
-      db.ref(REPAIRS_PATH + '/' + record.id).set(record)
-        .catch(() => remaining.push(record));
+  if (!db || !isOnline || !unlockedVessel || _flushing) return;
+  // Only this vessel's own queued changes can be sent with this sign-in.
+  const mine = () => readQueue().filter(e => !e.vessel || e.vessel === unlockedVessel);
+  if (!mine().length) return;
+  _flushing = true;
+  // Send one at a time, in order, and only drop an entry once the server confirms it.
+  const sendNext = () => {
+    const cur = mine();
+    if (!cur.length) { _flushing = false; showToast('✅ Offline changes synced to the Fleet Manager.', 'success'); return; }
+    const entry = cur[0];
+    db.ref().update(entry.updates)
+      .then(() => { writeQueue(readQueue().filter(e => e.qid !== entry.qid)); sendNext(); })
+      .catch(err => {
+        if (err && /permission/i.test(err.code || err.message || '')) {
+          // Already applied (history entries can't be written twice) or no longer
+          // allowed — drop it so it doesn't block the rest of the queue.
+          console.warn('Dropping queued change rejected by server:', entry.label, err);
+          writeQueue(readQueue().filter(e => e.qid !== entry.qid));
+          sendNext();
+        } else {
+          console.warn('Queue flush paused:', err);
+          _flushing = false;
+        }
+      });
+  };
+  sendNext();
+}
+
+// Write now if online; otherwise keep it in the device queue until we reconnect.
+function saveUpdates(label, updates) {
+  if (db && isOnline) {
+    return db.ref().update(updates).then(() => true).catch(err => {
+      if (err && /permission/i.test(err.code || err.message || '')) throw err;
+      enqueueUpdate(label, updates);
+      return false;
     });
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
-  } catch(e) {}
+  }
+  enqueueUpdate(label, updates);
+  return Promise.resolve(false);
 }
 
 // ══════════════════════════════════════════════════════
 //  SUBMIT
 // ══════════════════════════════════════════════════════
+function buildCreateUpdates(record, officer) {
+  const P = REPAIRS_PATH + '/' + record.id + '/';
+  const u = {};
+  Object.keys(record).forEach(k => { if (record[k] !== null && record[k] !== undefined) u[P + k] = record[k]; });
+  u[P + 'history/' + pushKey()] = RW.historyEntry(
+    { uid: null, name: (record.vessel || '') + ' — ' + (officer || '') },
+    'create', { to: 'pending', officer: officer || '', source: 'vessel' }, serverTs());
+  return u;
+}
+
 function submitRepairRequest() {
   if (!validateForm()) {
     showToast('⚠️ Please complete all required fields.', 'repair');
@@ -1336,8 +1381,8 @@ function submitRepairRequest() {
 
   const vessel   = document.getElementById('rfVessel').value.trim();
 
-  if (unlockedVessel && vessel !== unlockedVessel) {
-    showToast('You can only submit requests for ' + unlockedVessel + '.', 'error');
+  if (!unlockedVessel || vessel !== unlockedVessel) {
+    showToast('You can only submit requests for ' + (unlockedVessel || 'your own vessel') + '.', 'error');
     return;
   }
 
@@ -1348,8 +1393,10 @@ function submitRepairRequest() {
   const safety   = document.getElementById('rfSafetyRisk').checked;
   const officer  = document.getElementById('rfOfficer').value.trim();
 
+  const now = Date.now();
   const record = {
     id:              uid(),
+    trackingId:      RW.newTrackingId(now),
     vessel,
     department:      dept,
     item,
@@ -1358,26 +1405,21 @@ function submitRepairRequest() {
     safetyRisk:      safety,
     officer,
     status:          'pending',
-    submittedAt:     Date.now(),
-    convertedTaskId: null
+    submittedAt:     now
   };
 
   const btn = document.getElementById('submitBtn');
   btn.disabled = true;
   btn.innerHTML = '⏳ Submitting…';
 
-  if (db) {
-    db.ref(REPAIRS_PATH + '/' + record.id).set(record)
-      .then(() => finalizeSubmit(record, true))
-      .catch(err => {
-        console.warn('Firebase write failed, queuing locally:', err);
-        enqueueRecord(record);
-        finalizeSubmit(record, false);
-      });
-  } else {
-    enqueueRecord(record);
-    finalizeSubmit(record, false);
-  }
+  saveUpdates('New request ' + item, buildCreateUpdates(record, officer))
+    .then(sent => finalizeSubmit(record, sent))
+    .catch(err => {
+      console.warn('Submit rejected:', err);
+      btn.disabled = false;
+      btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg> Submit Request';
+      showToast('Could not submit — the database refused the request. Contact the office.', 'error');
+    });
 }
 
 function finalizeSubmit(record, sentToFirebase) {
@@ -1390,15 +1432,14 @@ function finalizeSubmit(record, sentToFirebase) {
   successState.classList.add('visible');
 
   // Display reference ID
-  const refText = 'REF: ' + record.id.toUpperCase();
-  document.getElementById('successRef').textContent = refText;
+  document.getElementById('successRef').textContent = 'REF: ' + record.trackingId;
 
   // Populate the printable receipt
   populateReceipt(record);
 
   const msg = sentToFirebase
     ? '✅ Request submitted and sent to Fleet Manager.'
-    : '📦 Saved locally — will sync when connection is restored.';
+    : '📦 Saved on this device — will sync automatically when connection is restored.';
   showToast(msg, sentToFirebase ? 'success' : 'repair');
 }
 
@@ -1412,7 +1453,7 @@ function populateReceipt(record) {
   const tsStr = ts.toLocaleDateString(undefined, {weekday:'long', year:'numeric', month:'long', day:'numeric'})
               + '  ·  ' + ts.toLocaleTimeString(undefined, {hour:'2-digit', minute:'2-digit'});
 
-  document.getElementById('receiptRef').textContent = 'REF: ' + record.id.toUpperCase();
+  document.getElementById('receiptRef').textContent = 'REF: ' + record.trackingId;
   document.getElementById('receiptTs').textContent  = 'Submitted: ' + tsStr;
 
   const rows = [
@@ -1432,11 +1473,9 @@ function populateReceipt(record) {
 }
 
 function printCopy() {
-  // Make the receipt visible before printing, hide after
   const receipt = document.getElementById('printReceipt');
   receipt.style.display = 'block';
   window.print();
-  // Restore after print dialog closes (small delay for Safari)
   setTimeout(() => { receipt.style.display = ''; }, 500);
 }
 
@@ -1452,18 +1491,15 @@ function resetForm() {
   document.getElementById('rfSafetyRisk').checked = false;
   document.getElementById('rfpMedium').checked    = true;
 
-  // Clear all error states
   ['rfVessel','rfDept','rfItem','rfDesc','rfOfficer'].forEach(id => {
     document.getElementById(id).classList.remove('error');
   });
   document.querySelectorAll('.field-error').forEach(el => el.classList.remove('visible'));
 
-  // Reset btn
   const btn = document.getElementById('submitBtn');
   btn.disabled = false;
   btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg> Submit Request';
 
-  // Hide success, restore form
   document.getElementById('successState').classList.remove('visible');
   document.getElementById('formBody').style.display   = '';
   document.getElementById('formFooter').style.display = '';
@@ -1472,16 +1508,15 @@ function resetForm() {
 // ══════════════════════════════════════════════════════
 //  TRACK STATUS TAB
 // ══════════════════════════════════════════════════════
-let trackListenerRef = null;   // current Firebase ref being listened to
+let trackListenerRef = null;
 let trackListenerVessel = null;
-let openRecordsCache = [];     // most recent list of open records for this vessel (for close modal lookups)
-let closedRecordsCache = [];   // most recent list of closed records for this vessel (for view-report lookups)
-let currentStatusFilter = 'open'; // 'open' | 'closed' — which list is currently shown
-let _pendingCloseId = null;    // id of the request currently open in the close modal
+let openRecordsCache = [];
+let closedRecordsCache = [];
+let currentStatusFilter = 'open';
+let _pendingCloseId = null;
 
-// Requests in these statuses are considered "open" / still in progress.
-// 'closed' and 'archived' are excluded — those items are done.
-const OPEN_STATUSES = ['pending', 'approved', 'hold'];
+// Crew can report completion for these statuses.
+const COMPLETABLE_STATUSES = ['pending', 'approved', 'in_progress', 'hold'];
 
 function switchPortalTab(tab) {
   const isSubmit = tab === 'submit';
@@ -1490,13 +1525,11 @@ function switchPortalTab(tab) {
 
   document.getElementById('formBody').style.display   = isSubmit ? '' : 'none';
   document.getElementById('formFooter').style.display  = isSubmit ? '' : 'none';
-  // Success state only shows itself when active via its own class, don't force it on
   if (!isSubmit) document.getElementById('successState').classList.remove('visible');
 
   document.getElementById('statusView').classList.toggle('visible', !isSubmit);
 
   if (!isSubmit) {
-    // Re-attach a listener if a vessel was already selected
     const v = document.getElementById('trackVessel').value;
     if (v) attachTrackListener(v);
   }
@@ -1533,21 +1566,19 @@ function attachTrackListener(vesselName) {
     setStatusTabCount(null);
     return;
   }
-  // Avoid re-subscribing to the same vessel repeatedly
   if (trackListenerRef && trackListenerVessel === vesselName) return;
   detachTrackListener();
 
   trackListenerVessel = vesselName;
-  // Query scoped to this vessel only — the manager's full fleet_repairs list
-  // is filtered server-side by vessel name, so only matching records come back.
+  // Query scoped to this vessel only.
   trackListenerRef = db.ref(REPAIRS_PATH).orderByChild('vessel').equalTo(vesselName);
   trackListenerRef.on('value', snap => {
     const val = snap.val() || {};
-    const all = Object.values(val);
-    const openRecs = all.filter(r => OPEN_STATUSES.includes(r.status));
-    const closedRecs = all.filter(r => r.status === 'closed');
+    const all = Object.keys(val).map(k => Object.assign({ id: k }, val[k]));
+    const openRecs = all.filter(r => RW.isOpen(RW.normalizeStatus(r)));
+    const closedRecs = all.filter(r => !RW.isOpen(RW.normalizeStatus(r)));
     openRecs.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-    closedRecs.sort((a, b) => (b.closedAt || b.submittedAt || 0) - (a.closedAt || a.submittedAt || 0));
+    closedRecs.sort((a, b) => (b.closedAt || b.cancelledAt || b.submittedAt || 0) - (a.closedAt || a.cancelledAt || a.submittedAt || 0));
     openRecordsCache = openRecs;
     closedRecordsCache = closedRecs;
     document.getElementById('statusFilterRow').style.display = 'flex';
@@ -1573,7 +1604,6 @@ function setStatusTabCount(n) {
   badge.style.display = '';
 }
 
-const STATUS_LABELS = { pending: 'Pending Review', approved: 'Approved', hold: 'On Hold', closed: 'Closed' };
 const PRIORITY_LABELS = { critical: '⚑ Critical', high: '▲ High', medium: '■ Medium', low: '▼ Low' };
 
 function setStatusFilter(filter) {
@@ -1584,11 +1614,25 @@ function setStatusFilter(filter) {
 }
 
 function renderCurrentFilter() {
-  if (currentStatusFilter === 'closed') {
-    renderRequestList(closedRecordsCache, 'closed');
-  } else {
-    renderRequestList(openRecordsCache, 'open');
+  if (currentStatusFilter === 'closed') renderRequestList(closedRecordsCache, 'closed');
+  else renderRequestList(openRecordsCache, 'open');
+}
+
+function fmtShortDate(ts) {
+  return ts ? new Date(ts).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—';
+}
+
+function cardNote(r, st) {
+  if (st === 'hold') {
+    return `<div class="request-card-note">⏸ On hold — <b>${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || 'Other')}</b>${r.holdReason ? ': ' + escHtml(r.holdReason) : ''}</div>`;
   }
+  if (st === 'completed') {
+    return `<div class="request-card-note info">☑️ Completion reported${r.completedBy ? ' by ' + escHtml(r.completedBy) : ''} on ${fmtShortDate(r.completedAt)} — awaiting office verification.</div>`;
+  }
+  if (st === 'cancelled') {
+    return `<div class="request-card-note muted">✖ Cancelled by the office${r.cancelReason ? ': ' + escHtml(r.cancelReason) : ''}</div>`;
+  }
+  return '';
 }
 
 function renderRequestList(records, mode) {
@@ -1600,7 +1644,23 @@ function renderRequestList(records, mode) {
       : emptyStateHtml('No open repair requests for this vessel right now. All caught up! ✅');
     return;
   }
-  wrap.innerHTML = '<div class="request-list">' + records.map(r => `
+  wrap.innerHTML = '<div class="request-list">' + records.map(r => {
+    const st = RW.normalizeStatus(r);
+    const owner = (r.assignee && r.assignee.name) || r.convertedAssignee || '';
+    const ref = r.trackingId || (r.id || '').toUpperCase();
+    let action = '';
+    if (mode === 'closed') {
+      action = `<button class="close-report-btn" onclick="openViewReportModal('${escHtml(r.id)}')">
+           <svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8a3 3 0 100 6 3 3 0 000-6z"/></svg>
+           View Report</button>`;
+    } else if (COMPLETABLE_STATUSES.indexOf(st) >= 0) {
+      action = `<button class="close-report-btn" onclick="openCloseModal('${escHtml(r.id)}')">
+           <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>
+           Complete &amp; Report</button>`;
+    } else if (st === 'completed') {
+      action = `<button class="close-report-btn" onclick="openViewReportModal('${escHtml(r.id)}')">View Completion Report</button>`;
+    }
+    return `
     <div class="request-card${r.safetyRisk ? ' safety' : ''}">
       <div class="request-card-top">
         <div>
@@ -1608,49 +1668,30 @@ function renderRequestList(records, mode) {
           <div class="request-card-meta">
             <span>${escHtml(r.department || '—')}</span>
             <span>·</span>
-            <span>REF: ${escHtml((r.id || '').toUpperCase())}</span>
+            <span>REF: ${escHtml(ref)}</span>
             <span>·</span>
-            <span>${r.submittedAt ? new Date(r.submittedAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—'}</span>
+            <span>${fmtShortDate(r.submittedAt)}</span>
           </div>
         </div>
         <div class="request-card-badges">
-          <span class="priority-badge ${r.priority || 'medium'}">${PRIORITY_LABELS[r.priority] || r.priority}</span>
-          <span class="status-badge st-${r.status}">${STATUS_LABELS[r.status] || r.status}</span>
+          <span class="priority-badge ${escHtml(r.priority || 'medium')}">${PRIORITY_LABELS[r.priority] || escHtml(r.priority)}</span>
+          <span class="status-badge st-${st}">${escHtml(RW.shortLabel(st))}</span>
         </div>
       </div>
+      ${owner || r.dueDate ? `<div class="request-card-owner">${owner ? '👤 ' + escHtml(owner) : ''}${owner && r.dueDate ? ' · ' : ''}${r.dueDate ? '📅 Due ' + escHtml(r.dueDate) : ''}</div>` : ''}
+      ${cardNote(r, st)}
       <div class="request-card-desc">${escHtml(r.description || '')}</div>
-      <div class="request-card-footer">
-        ${mode === 'closed'
-          ? `<button class="close-report-btn" onclick="openViewReportModal('${escHtml(r.id)}')">
-               <svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8a3 3 0 100 6 3 3 0 000-6z"/></svg>
-               View Report
-             </button>`
-          : `<button class="close-report-btn" onclick="openCloseModal('${escHtml(r.id)}')">
-               <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>
-               Close &amp; Report
-             </button>`
-        }
-      </div>
-    </div>
-  `).join('') + '</div>';
+      <div class="request-card-footer">${action}</div>
+    </div>`;
+  }).join('') + '</div>';
 }
 
 // ══════════════════════════════════════════════════════
-//  CLOSE & REPORT (vessel-side close-out)
-//  Writes to the same fleet_repairs/{id} fields the office
-//  dashboard's service-ticket dialog uses, so closed items
-//  show up correctly in the Fleet Manager's records.
+//  COMPLETE & REPORT (vessel-side)
+//  The vessel reports completion; the office verifies and closes it.
 // ══════════════════════════════════════════════════════
-function openCloseModal(id) {
-  const req = openRecordsCache.find(r => r.id === id);
-  if (!req) { showToast('Could not find that request — try refreshing.', 'error'); return; }
-  if (unlockedVessel && req.vessel !== unlockedVessel) {
-    showToast('You can only close items for ' + unlockedVessel + '.', 'error');
-    return;
-  }
-  _pendingCloseId = id;
-
-  document.getElementById('crmOrigMeta').innerHTML = `
+function metaHtml(req) {
+  return `
     <span><b>${escHtml(req.item || 'Untitled item')}</b></span>
     <span>·</span>
     <span>${escHtml(req.vessel || '—')}</span>
@@ -1662,12 +1703,21 @@ function openCloseModal(id) {
     <span>·</span>
     <span>Reported by <b>${escHtml(req.officer || '—')}</b></span>
     <span>·</span>
-    <span>${req.submittedAt ? new Date(req.submittedAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—'}</span>
+    <span>${fmtShortDate(req.submittedAt)}</span>
     <span>·</span>
-    <span>REF ${escHtml((req.id || '').toUpperCase())}</span>
-  `;
-  document.getElementById('crmOrigDesc').textContent = req.description || '(No description provided)';
+    <span>REF ${escHtml(req.trackingId || (req.id || '').toUpperCase())}</span>`;
+}
 
+function openCloseModal(id) {
+  const req = openRecordsCache.find(r => r.id === id);
+  if (!req) { showToast('Could not find that request — try refreshing.', 'error'); return; }
+  if (req.vessel !== unlockedVessel) {
+    showToast('You can only report on items for ' + unlockedVessel + '.', 'error');
+    return;
+  }
+  _pendingCloseId = id;
+  document.getElementById('crmOrigMeta').innerHTML = metaHtml(req);
+  document.getElementById('crmOrigDesc').textContent = req.description || '(No description provided)';
   document.getElementById('crmWorkDone').value  = '';
   document.getElementById('crmPartsUsed').value = '';
   document.getElementById('crmClosedBy').value  = '';
@@ -1675,7 +1725,6 @@ function openCloseModal(id) {
   ['crmWorkDone','crmClosedBy'].forEach(fid => document.getElementById(fid).classList.remove('error'));
   document.getElementById('errCrmWorkDone').classList.remove('visible');
   document.getElementById('errCrmClosedBy').classList.remove('visible');
-
   document.getElementById('crmOverlay').classList.add('open');
 }
 
@@ -1685,52 +1734,37 @@ function closeCloseModal() {
 }
 
 // ══════════════════════════════════════════════════════
-//  VIEW CLOSED REPORT (read-only)
+//  VIEW REPORT (read-only) — completed or closed items
 // ══════════════════════════════════════════════════════
 function openViewReportModal(id) {
-  const req = closedRecordsCache.find(r => r.id === id);
+  const req = closedRecordsCache.concat(openRecordsCache).find(r => r.id === id);
   if (!req) { showToast('Could not find that record — try refreshing.', 'error'); return; }
+  const st = RW.normalizeStatus(req);
+  document.getElementById('vrmTitleText').textContent =
+    st === 'completed' ? 'Completion Report (awaiting verification)' : st === 'cancelled' ? 'Cancelled Request' : 'Closed Item Report';
+  document.getElementById('vrmSubtitle').textContent =
+    st === 'completed' ? 'Submitted to the office for verification. Details below are read-only.'
+    : st === 'cancelled' ? 'This request was cancelled by the office' + (req.cancelReason ? ': ' + req.cancelReason : '.')
+    : 'This request has been verified and closed. Details below are read-only.';
 
-  document.getElementById('vrmOrigMeta').innerHTML = `
-    <span><b>${escHtml(req.item || 'Untitled item')}</b></span>
-    <span>·</span>
-    <span>${escHtml(req.vessel || '—')}</span>
-    <span>·</span>
-    <span>${escHtml(req.department || '—')}</span>
-    <span>·</span>
-    <span>${PRIORITY_LABELS[req.priority] || escHtml(req.priority || '—')} priority</span>
-    ${req.safetyRisk ? '<span>· <b style="color:#c0392b;">⚠ Safety Risk</b></span>' : ''}
-    <span>·</span>
-    <span>Reported by <b>${escHtml(req.officer || '—')}</b></span>
-    <span>·</span>
-    <span>${req.submittedAt ? new Date(req.submittedAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—'}</span>
-    <span>·</span>
-    <span>REF ${escHtml((req.id || '').toUpperCase())}</span>
-  `;
+  document.getElementById('vrmOrigMeta').innerHTML = metaHtml(req);
   document.getElementById('vrmOrigDesc').textContent = req.description || '(No description provided)';
 
+  const by = req.completedBy || req.closedByTech || '—';
   document.getElementById('vrmCloseMeta').innerHTML = `
-    <span>Closed by <b>${escHtml(req.closedByTech || '—')}</b></span>
+    <span>Completed by <b>${escHtml(by)}</b></span>
     <span>·</span>
-    <span>${req.closedAt ? new Date(req.closedAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—'}</span>
-  `;
+    <span>${fmtShortDate(req.completedAt || req.closedAt)}</span>
+    ${req.closedBySupervisor ? `<span>·</span><span>Verified by <b>${escHtml(req.closedBySupervisor)}</b> ${fmtShortDate(req.closedAt)}</span>` : ''}`;
   document.getElementById('vrmWorkDone').textContent = req.serviceNotes || '(No work summary provided)';
 
   const partsPanel = document.getElementById('vrmPartsPanel');
-  if (req.partsUsed) {
-    partsPanel.style.display = '';
-    document.getElementById('vrmPartsUsed').textContent = req.partsUsed;
-  } else {
-    partsPanel.style.display = 'none';
-  }
+  partsPanel.style.display = req.partsUsed ? '' : 'none';
+  if (req.partsUsed) document.getElementById('vrmPartsUsed').textContent = req.partsUsed;
 
   const remarksPanel = document.getElementById('vrmRemarksPanel');
-  if (req.closingRemarks) {
-    remarksPanel.style.display = '';
-    document.getElementById('vrmRemarks').textContent = req.closingRemarks;
-  } else {
-    remarksPanel.style.display = 'none';
-  }
+  remarksPanel.style.display = req.closingRemarks ? '' : 'none';
+  if (req.closingRemarks) document.getElementById('vrmRemarks').textContent = req.closingRemarks;
 
   document.getElementById('vrmOverlay').classList.add('open');
 }
@@ -1738,6 +1772,8 @@ function openViewReportModal(id) {
 function closeViewReportModal() {
   document.getElementById('vrmOverlay').classList.remove('open');
 }
+
+const CONFIRM_BTN_HTML = '<svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/></svg> Submit Completion';
 
 function confirmCloseFromVessel() {
   if (!_pendingCloseId) return;
@@ -1761,46 +1797,42 @@ function confirmCloseFromVessel() {
   if (!valid) return;
 
   const id = _pendingCloseId;
-  const ownerCheck = openRecordsCache.find(r => r.id === id);
-  if (unlockedVessel && ownerCheck && ownerCheck.vessel !== unlockedVessel) {
-    showToast('You can only close items for ' + unlockedVessel + '.', 'error');
+  const req = openRecordsCache.find(r => r.id === id);
+  if (!req || req.vessel !== unlockedVessel) {
+    showToast('You can only report on items for ' + unlockedVessel + '.', 'error');
     closeCloseModal();
     return;
   }
-  const closedAt = Date.now();
+
+  const actor = { uid: null, name: unlockedVessel + ' — ' + closedBy };
+  const built = RW.buildTransition(req, 'completed', {
+    reason: '',
+    source: 'vessel',
+    extra: {
+      serviceNotes: workDone, partsUsed: partsUsed, completedBy: closedBy,
+      closingRemarks: remarks, completedFromVessel: true
+    }
+  }, actor, serverTs(), pushKey());
+  if (!built.ok) { showToast(built.error, 'error'); return; }
+
+  const updates = {};
+  Object.keys(built.updates).forEach(k => { updates[REPAIRS_PATH + '/' + id + '/' + k] = built.updates[k]; });
+
   const btn = document.getElementById('crmConfirmBtn');
   btn.disabled = true;
   btn.innerHTML = '⏳ Saving…';
 
-  if (!db) {
-    btn.disabled = false;
-    btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/></svg> Close &amp; Save';
-    showToast('No database connection — can\'t close this item while offline.', 'error');
-    return;
-  }
-
-  const updates = {};
-  updates[REPAIRS_PATH + '/' + id + '/status']          = 'closed';
-  updates[REPAIRS_PATH + '/' + id + '/closedAt']        = closedAt;
-  updates[REPAIRS_PATH + '/' + id + '/serviceNotes']    = workDone;
-  updates[REPAIRS_PATH + '/' + id + '/partsUsed']       = partsUsed;
-  updates[REPAIRS_PATH + '/' + id + '/closedByTech']    = closedBy;
-  updates[REPAIRS_PATH + '/' + id + '/closingRemarks']  = remarks;
-  updates[REPAIRS_PATH + '/' + id + '/closedFromVessel'] = true;
-
-  db.ref().update(updates)
-    .then(() => {
-      showToast('🔒 Request closed & work report saved.', 'success');
+  saveUpdates('Completion ' + (req.item || ''), updates)
+    .then(sent => {
+      showToast(sent ? '☑️ Completion reported — the office will verify and close it.'
+                     : '📦 Saved on this device — will sync when the connection is restored.', sent ? 'success' : 'repair');
       closeCloseModal();
     })
     .catch(err => {
-      console.warn('Close failed:', err);
-      showToast('Could not save — please check your connection and try again.', 'error');
+      console.warn('Completion rejected:', err);
+      showToast('Could not save — this request may have changed in the office. Refresh and try again.', 'error');
     })
-    .finally(() => {
-      btn.disabled = false;
-      btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/></svg> Close &amp; Save';
-    });
+    .finally(() => { btn.disabled = false; btn.innerHTML = CONFIRM_BTN_HTML; });
 }
 
 // ══════════════════════════════════════════════════════
@@ -1883,9 +1915,14 @@ function vesselUnlocked(vessel) {
     trackSel.disabled = true;
     onTrackVesselChange();
   }
+  loadVessels();
+  migrateLegacyQueue();
+  flushQueue();
 }
 
 function switchVessel() {
+  const pending = readQueue().filter(e => e.vessel === unlockedVessel).length;
+  if (pending && !confirm(pending + ' change(s) from ' + unlockedVessel + ' are still waiting to sync. They stay queued on this device and will send next time ' + unlockedVessel + ' is unlocked here.\n\nContinue?')) return;
   if (!confirm('Switch to a different vessel on this device? You will need that vessel\'s access PIN.')) return;
   try { localStorage.removeItem(VESSEL_LOCK_KEY); } catch(e) {}
   window.location.reload();

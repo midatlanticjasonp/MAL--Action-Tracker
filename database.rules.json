@@ -1,0 +1,44 @@
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || root.child('users').child(auth.uid).child('role').val() === 'office')",
+        ".write": false
+      }
+    },
+    "vesseltrack": {
+      ".read": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office')",
+      ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office')"
+    },
+    "fleet_repairs": {
+      ".indexOn": [
+        "vessel"
+      ],
+      ".read": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || (query.orderByChild === 'vessel' && query.equalTo != null)",
+      "$id": {
+        ".read": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office')",
+        "id": {
+          ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || !data.parent().exists()",
+          ".validate": "newData.val() === $id"
+        },
+        "vessel": {
+          ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || !data.parent().exists()",
+          ".validate": "newData.isString() && newData.val().length > 0"
+        },
+        "status": {
+          ".write": "true",
+          ".validate": "newData.isString() && newData.val().matches(/^(pending|approved|in_progress|hold|completed|closed|cancelled)$/) && ((auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || (!data.exists() && newData.val() === 'pending' && newData.parent().child('vessel').exists()) || (newData.val() === 'completed' && data.isString() && data.val().matches(/^(pending|approved|in_progress|hold)$/)))"
+        },
+        "history": {
+          "$hid": {
+            ".write": "!data.exists() && newData.exists() && newData.parent().parent().child('vessel').exists()",
+            ".validate": "newData.hasChildren(['ts', 'type', 'actor']) && newData.child('ts').val() === now && (auth != null ? newData.child('uid').val() === auth.uid : (!newData.child('uid').exists() && newData.child('source').val() === 'vessel'))"
+          }
+        },
+        "$field": {
+          ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || !data.parent().exists() || ($field.matches(/^(statusChangedAt|statusChangedBy|completedAt|serviceNotes|partsUsed|completedBy|closingRemarks|completedFromVessel|holdCategory|holdReason)$/) && (newData.parent().child('status').val() === 'completed' && data.parent().child('status').isString() && data.parent().child('status').val().matches(/^(pending|approved|in_progress|hold)$/)))"
+        }
+      }
+    }
+  }
+}
