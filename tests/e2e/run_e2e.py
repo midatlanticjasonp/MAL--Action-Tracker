@@ -36,6 +36,11 @@ SEED = {
     'r2': {'id': 'r2', 'vessel': 'MV Endeavor', 'department': 'Deck', 'item': 'Mooring winch brake', 'description': 'Brake slipping',
            'priority': 'medium', 'officer': 'C/O', 'status': 'approved', 'submittedAt': 1764400000000,
            'convertedAssignee': 'Bosun Lee'},
+    'r5': {'id': 'r5', 'vessel': 'M/V ENDEAVOR', 'department': 'Engine', 'item': 'Gen #1 governor', 'description': 'Hunting',
+           'priority': 'high', 'officer': 'C/E', 'status': 'hold', 'holdCategory': 'parts', 'submittedAt': 1764300000000,
+           'trackingId': 'REP-6173'},
+    'r6': {'id': 'r6', 'vessel': 'MV Ghost', 'item': 'Radar', 'description': 'No picture', 'priority': 'medium',
+           'officer': '2/O', 'status': 'approved', 'submittedAt': 1764200000000},
     'r3': {'id': 'r3', 'vessel': 'MV Mariner', 'item': 'Galley fan', 'description': 'Noisy', 'priority': 'low',
            'officer': 'Cook', 'status': 'archived', 'closedAt': 1764000000000, 'submittedAt': 1763000000000},
   }
@@ -94,6 +99,31 @@ with sync_playwright() as p:
     act = lambda rid, to: page.evaluate('([r,t]) => repairDoAction(r,t)', [rid, to])
     st = lambda rid: db('fleet_repairs/' + rid + '/status')
     tasks = lambda: (db('vesseltrack/' + ROOM + '/vessels/0/tasks') or [])
+
+    # ── Approved before v2 / no task → "Add to Fleet View" ──
+    page.wait_for_selector("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')", timeout=3000)
+    n_btn = page.locator("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')").count()
+    check('approved request without task shows Add to Fleet View', n_btn >= 1, n_btn)
+    page.click("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')"); page.wait_for_selector('#taskModal.open')
+    check('vessel pre-selected for exact name', page.input_value('#rabVessel') == 'vE')
+    page.click("#taskModal button:has-text('Save Task')"); page.wait_for_timeout(500)
+    r2 = db('fleet_repairs/r2')
+    check('task created + linked, status unchanged', r2['status'] == 'approved' and any(t['id'] == r2.get('convertedTaskId') for t in tasks()))
+    check('link recorded in audit trail', any(h['type'] == 'link' for h in r2['history'].values()))
+    page.click("tr:has-text('REP-6173') button:has-text('Add to Fleet View')"); page.wait_for_selector('#taskModal.open')
+    check('tolerant match: "M/V ENDEAVOR" → MV Endeavor', page.input_value('#rabVessel') == 'vE')
+    check('task status pre-set from repair (On Hold)', page.input_value('#tStatus') == 'onhold')
+    page.click("#taskModal button:has-text('Save Task')"); page.wait_for_timeout(500)
+    r5 = db('fleet_repairs/r5'); t5 = next((t for t in tasks() if t['id'] == r5.get('convertedTaskId')), None)
+    check('REP-6173 now in Endeavor Fleet View, still On Hold', t5 is not None and t5['status'] == 'onhold' and r5['status'] == 'hold')
+    page.click("tr:has-text('Radar') button:has-text('Add to Fleet View')"); page.wait_for_selector('#taskModal.open')
+    check('unknown vessel asks you to choose', page.input_value('#rabVessel') == '' and 'choose one' in page.inner_text('#repairApprovalBanner'))
+    page.click("#taskModal button:has-text('Save Task')"); page.wait_for_timeout(200)
+    check('save blocked until a vessel is chosen', page.is_visible('#taskModal.open') and not db('fleet_repairs/r6/convertedTaskId'))
+    page.select_option('#rabVessel', 'vM'); page.click("#taskModal button:has-text('Save Task')"); page.wait_for_timeout(500)
+    check('task added to chosen vessel', db('fleet_repairs/r6/convertedVesselId') == 'vM')
+    check('button gone once linked', page.locator("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')").count() == 0)
+    page.evaluate("state.activeVesselId='vE'")
 
     # ── Approve flow: cancel leaves it pending (old bug) ──
     page.click("tr:has-text('REP-2611-TEST1') button.ract-approve")
