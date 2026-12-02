@@ -1111,7 +1111,7 @@ function buildTaskRow(t,rowNum,isSub,childCount,isCollapsed){
     <td style="width:36px;text-align:center;"><input type="checkbox" class="row-checkbox" ${t.status==='complete'?'checked':''} onchange="toggleCheck('${t.id}',this)"></td>
     <td class="col-task-cell"><div class="task-cell">
       <span class="task-row-num">${rowNum}</span>${indent}${toggle}
-      <span class="task-name ${isSub?'sub-task':'parent-task'}" ondblclick="inlineEdit(this,'${t.id}','name')">${escHtml(t.name||'Untitled')}</span>${autoBadge}${recurBadge}
+      <span class="task-name ${isSub?'sub-task':'parent-task'}" ondblclick="inlineEdit(this,'${t.id}','name')">${escHtml(t.name||'Untitled')}</span>${autoBadge}${recurBadge}${linkedRepairChip(t)}
     </div></td>
     <td ondblclick="inlineEdit(this,'${t.id}','assignee')"><span>${escHtml(t.assignee||'—')}</span></td>
     <td><span class="badge badge-${t.status||'notstarted'}" onclick="cycleStatus('${t.id}')" style="cursor:pointer">${sMap[t.status||'notstarted']}</span></td>
@@ -1988,6 +1988,12 @@ function showRepairToast(msg, variant) {
 
 function updateRepairBadge() {
   var pending = (state.repairRequests || []).filter(function(r){ return r.status === 'pending'; }).length;
+  var navR = document.getElementById('navRepairs');
+  if (navR && typeof unreadVesselNotes === 'function') {
+    var unread = (state.repairRequests || []).filter(function(r){ return unreadVesselNotes(r) > 0; }).length;
+    navR.classList.toggle('has-unread-notes', unread > 0);
+    navR.title = unread ? unread + ' request(s) with new messages from vessels' : '';
+  }
   var badge = document.getElementById('repairBadge');
   if (!badge) return;
   if (pending > 0) { badge.textContent = pending; badge.style.display = 'inline-flex'; }
@@ -3020,6 +3026,13 @@ function initRepairsListener() {
   }, err => console.warn('Repair listener failed:', err));
   repairsRef.on('child_changed', snap => {
     const rec = toRecord(snap); if (!rec) return;
+    const prev = getRepair(rec.id);
+    const prevCount = prev ? RW.listNotes(prev.notes).filter(n => n.from === 'vessel').length : 0;
+    const newVesselNotes = RW.listNotes(rec.notes).filter(n => n.from === 'vessel');
+    if (_repairsInitialLoaded && newVesselNotes.length > prevCount) {
+      const last = newVesselNotes[newVesselNotes.length - 1];
+      showRepairToast('💬 ' + (last.author || rec.vessel) + ' on ' + trackingIdOf(rec) + ': "' + String(last.text).slice(0, 60) + (last.text.length > 60 ? '…' : '') + '"', 'repair');
+    }
     upsert(rec);
     _refreshTaskModalIfLinkedRepair(rec.id);
     _scheduleRepairRender();
@@ -3035,6 +3048,7 @@ function initRepairsListener() {
     _repairsInitialLoaded = true;
     _scheduleRepairRender();
     _migrateRepairsV2(server);
+    setTimeout(_handleRepairHash, 120);   // open #REP-xxxx deep link, if any
   }).catch(err => console.warn('Initial repair load failed:', err));
 }
 
@@ -3670,6 +3684,7 @@ function renderRepairKpis() {
   const hold     = all.filter(r => st(r) === 'hold').length;
   const verify   = all.filter(r => st(r) === 'completed').length;
   const overdue  = all.filter(isRepairOverdue).length;
+  const unread   = (state.repairRequests || []).filter(r => unreadVesselNotes(r) > 0).length;
   const card = (cls, val, lbl, icon) => `
     <div class="repair-kpi ${cls}">
       <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="${icon}"/></svg></div>
@@ -3682,7 +3697,8 @@ function renderRepairKpis() {
     card('rkpi-teal', active, 'Approved / In Progress', 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z') +
     card('rkpi-gray', hold, 'On Hold', 'M6 19h4V5H6v14zm8-14v14h4V5h-4z') +
     card('rkpi-teal', verify, 'Awaiting Verification', 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z') +
-    card('rkpi-red', overdue, 'Overdue', 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z');
+    card('rkpi-red', overdue, 'Overdue', 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z') +
+    card('rkpi-teal', unread, 'Unread Vessel Messages', 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z');
 }
 
 function populateRepairVesselFilter() {
@@ -3709,6 +3725,7 @@ function renderRepairTable() {
     else if (r.archived) return false;
     else if (f === 'open') { if (!RW.isOpen(st)) return false; }
     else if (f === 'overdue') { if (!isRepairOverdue(r)) return false; }
+    else if (f === 'unread') { if (!unreadVesselNotes(r)) return false; }
     else if (f !== 'all' && st !== f) return false;
     if (repairFilter.priority && r.priority !== repairFilter.priority) return false;
     if (vesselFilter !== 'all' && r.vessel !== vesselFilter) return false;
@@ -3729,9 +3746,15 @@ function renderRepairTable() {
     low:      '<span class="rpri rpri-low">▼ Low</span>'
   };
 
+  rows.forEach(r => { if (_openRepairDetailIds.has(r.id)) _markNotesSeen(r.id); });
+
   tbody.innerHTML = rows.map(r => {
     const st = repairStatus(r);
     const tid = trackingIdOf(r);
+    const unreadN = unreadVesselNotes(r);
+    const noteCount = RW.listNotes(r.notes).length;
+    const noteBadge = unreadN ? `<span class="note-badge" id="rnb-${r.id}" title="${unreadN} new message(s) from the vessel">💬 ${unreadN} new</span>`
+      : noteCount ? `<span class="note-count" title="${noteCount} message(s)">💬 ${noteCount}</span>` : '';
     const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
     const risk = r.safetyRisk ? '<span class="risk-flag">⚠ RISK</span>' : '<span style="color:var(--text-dim);font-size:12px;">—</span>';
     const owner = assigneeName(r);
@@ -3760,14 +3783,14 @@ function renderRepairTable() {
     const a = r.assignee || {};
     const detail = (lbl, val, full) => `<div class="rdl-item"${full ? ' style="grid-column:1/-1;"' : ''}><div class="rdl-label">${lbl}</div><div class="rdl-val">${val}</div></div>`;
 
-    return `<tr class="${overdue ? 'repair-row-overdue' : ''}" style="cursor:pointer;" onclick="toggleRepairDetail('${r.id}')">
+    return `<tr id="rrow-${r.id}" class="${overdue ? 'repair-row-overdue' : ''}" style="cursor:pointer;" onclick="toggleRepairDetail('${r.id}')">
       <td style="text-align:center;">
         <button class="icon-btn" onclick="event.stopPropagation();toggleRepairDetail('${r.id}')" title="View details" style="font-size:10px;">▼</button>
       </td>
       <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;"><span class="tracking-badge">${escHtml(tid)}</span></td>
       <td style="font-weight:600;color:var(--teal);">${escHtml(r.vessel||'—')}</td>
       <td style="font-size:12px;color:var(--text-sec);">${escHtml(r.department||'—')}</td>
-      <td style="font-weight:500;">${escHtml(r.item||'—')}</td>
+      <td style="font-weight:500;">${escHtml(r.item||'—')} ${noteBadge}</td>
       <td>${PRI_MAP[r.priority]||escHtml(r.priority||'—')}</td>
       <td>${risk}</td>
       <td style="font-size:12px;">${escHtml(r.officer||'—')}</td>
@@ -3797,6 +3820,8 @@ function renderRepairTable() {
             : repairNeedsTask(r) ? detail('Fleet View Task', `<span style="color:var(--amber);font-weight:600;">Not in Fleet View${r.convertedTaskId ? ' (linked task was deleted)' : ''}</span> <button class="ract-btn ract-start" style="margin-left:6px;" onclick="event.stopPropagation();repairCreateTask('${r.id}')">📋 Add to Fleet View</button>`) : ''}
           ${r.completedAt ? detail('Completed', `${fmtDateTime(r.completedAt)}${r.completedBy ? ' · ' + escHtml(r.completedBy) : ''}`) : ''}
           ${r.closedAt ? detail('Closed / Verified', `${fmtDateTime(r.closedAt)}${r.closedBySupervisor ? ' · ' + escHtml(r.closedBySupervisor) : ''}`) : ''}
+          <div class="rdl-item" style="grid-column:1/-1;">${renderRepairLinksBar(r)}</div>
+          <div class="rdl-item" style="grid-column:1/-1;">${renderRepairNotesBlock(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderStatusUpdatesBlock(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderRepairHistoryBlock(r)}</div>
         </div>
@@ -3916,7 +3941,7 @@ function renderTaskStatusUpdatesPanel(taskId) {
   const linkedRepair = getLinkedRepairForTask(taskId);
   if (linkedRepair) {
     wrap.style.display = 'block';
-    wrap.innerHTML = `<div class="linked-repair-note">🔗 Linked to repair request <b>${escHtml(trackingIdOf(linkedRepair))}</b> — status, owner, priority and due date stay in sync.</div>`
+    wrap.innerHTML = `<div class="linked-repair-note">🔗 Linked to repair request <a href="#${escHtml(trackingIdOf(linkedRepair))}" onclick="event.preventDefault();closeModal('taskModal');openRepairByRef('${linkedRepair.id}')"><b>${escHtml(trackingIdOf(linkedRepair))}</b></a> — status, owner, priority and due date stay in sync.</div>`
       + renderStatusUpdatesBlock(linkedRepair);
     return;
   }
@@ -4004,7 +4029,15 @@ function toggleRepairDetail(id) {
   if (!row) return;
   const willOpen = row.style.display === 'none';
   row.style.display = willOpen ? 'table-row' : 'none';
-  if (willOpen) _openRepairDetailIds.add(id);
+  if (willOpen) {
+    _openRepairDetailIds.add(id);
+    if (unreadVesselNotes(getRepair(id) || {})) {
+      _markNotesSeen(id);
+      const b = document.getElementById('rnb-' + id); if (b) b.remove();
+      updateRepairBadge();
+      if (currentView === 'repairs') renderRepairKpis();
+    }
+  }
   else _openRepairDetailIds.delete(id);
 }
 
@@ -4037,8 +4070,8 @@ function _appendRepairDashboardSection() {
   const rows = pending.slice(0, 8).map(r => {
     const PRI_COL = { critical:'var(--red)', high:'var(--red)', medium:'var(--amber)', low:'var(--green)' };
     const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
-    return `<tr>
-      <td><span style="color:var(--teal);font-weight:600;cursor:pointer;" onclick="switchView('repairs')">${escHtml(r.vessel||'—')}</span></td>
+    return `<tr style="cursor:pointer;" onclick="openRepairByRef('${r.id}')" title="Open ${escHtml(trackingIdOf(r))}">
+      <td><span style="color:var(--teal);font-weight:600;">${escHtml(r.vessel||'—')}</span></td>
       <td>${escHtml(r.department||'—')}</td>
       <td style="font-weight:500;">${escHtml(r.item||'—')}</td>
       <td style="color:${PRI_COL[r.priority]||'inherit'};font-weight:700;">${(r.priority||'').charAt(0).toUpperCase()+(r.priority||'').slice(1)}</td>
@@ -4069,6 +4102,153 @@ function _appendRepairDashboardSection() {
       </div>
     </div>`;
   dv.appendChild(section);
+}
+
+// ══════════════════════════════════════════════════════
+//  MESSAGES — two-way vessel ↔ office thread per request
+//  fleet_repairs/{id}/notes/{key} = { ts, from, author, uid?, text }
+//  Append-only (database rules). "Read" state is kept per device.
+// ══════════════════════════════════════════════════════
+function _notesSeen() { try { return JSON.parse(localStorage.getItem('vt_notes_seen_v1') || '{}'); } catch (e) { return {}; } }
+function _lastNoteTs(r, from) {
+  return RW.listNotes(r && r.notes).filter(n => !from || n.from === from).reduce((a, n) => Math.max(a, n.ts || 0), 0);
+}
+function unreadVesselNotes(r) {
+  if (!r || !r.notes) return 0;
+  try {
+    const seen = _notesSeen()[r.id] || 0;
+    return RW.listNotes(r.notes).filter(n => n.from === 'vessel' && (n.ts || 0) > seen).length;
+  } catch (e) { return 0; }   // called before the module has initialised
+}
+function _markNotesSeen(id) {
+  const r = getRepair(id); if (!r) return;
+  const last = _lastNoteTs(r, 'vessel'); if (!last) return;
+  const m = _notesSeen(); if ((m[id] || 0) >= last) return;
+  m[id] = last;
+  try { localStorage.setItem('vt_notes_seen_v1', JSON.stringify(m)); } catch (e) {}
+}
+
+function renderRepairNotesBlock(r) {
+  const notes = RW.listNotes(r.notes);
+  const thread = notes.length
+    ? `<div class="note-thread" id="note-thread-${r.id}">${notes.map(n => `
+        <div class="note-msg note-${n.from === 'office' ? 'office' : 'vessel'}">
+          <div class="note-meta">${n.from === 'office' ? '🏢' : '🚢'} <b>${escHtml(n.author || '')}</b> · ${formatUpdateTimestamp(n.ts || Date.now())}</div>
+          <div class="note-text">${escHtml(n.text)}</div>
+        </div>`).join('')}</div>`
+    : `<div class="status-update-empty">No messages yet. Ask the vessel a question or send an update — they'll see it under <b>Track Status</b> in the vessel portal.</div>`;
+  return `
+    <div class="rdl-label" style="margin-bottom:6px;">Messages with ${escHtml(r.vessel || 'vessel')}</div>
+    ${thread}
+    <div class="note-compose" onclick="event.stopPropagation();">
+      <textarea class="status-update-input note-input" id="notes-input-${r.id}" rows="2" maxlength="${RW.NOTE_MAX}"
+        placeholder="Message to ${escHtml(r.vessel || 'the vessel')}… (Ctrl+Enter to send)"
+        onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();sendRepairNote('${r.id}');}"></textarea>
+      <button class="btn ract-btn ract-approve" style="padding:6px 14px;align-self:flex-end;" onclick="sendRepairNote('${r.id}')">Send</button>
+    </div>`;
+}
+
+function sendRepairNote(id) {
+  const req = getRepair(id); if (!req) return;
+  const input = document.getElementById('notes-input-' + id); if (!input) return;
+  const text = input.value.trim(); if (!text) return;
+  const a = currentActor();
+  const key = newPushKey();
+  const note = RW.buildNote('office', a.name, a.uid, text, serverTs());
+  _applyLocal(req, { ['notes/' + key]: Object.assign({}, note, { ts: Date.now() }) });
+  writeRepair(id, { ['notes/' + key]: note }).catch(() => {});
+  input.value = '';
+  _openRepairDetailIds.add(id);
+  _afterRepairChange(id);
+  setTimeout(() => {
+    const th = document.getElementById('note-thread-' + id); if (th) th.scrollTop = th.scrollHeight;
+    const ta = document.getElementById('notes-input-' + id); if (ta) ta.focus();
+  }, 60);
+  showRepairToast('💬 Message sent to ' + (req.vessel || 'vessel'), 'teal');
+}
+
+// ══════════════════════════════════════════════════════
+//  DIRECT LINKS — index.html#REP-6173 opens that request
+//  vesselrepair.html?vessel=…#REP-6173 opens it on the vessel portal
+// ══════════════════════════════════════════════════════
+let _pendingDeepLink = null;
+
+function _baseDir() { return location.origin + location.pathname.replace(/[^/]*$/, ''); }
+function repairOfficeLink(r) { return _baseDir() + 'index.html#' + encodeURIComponent(trackingIdOf(r)); }
+function repairVesselLink(r) {
+  return _baseDir() + 'vesselrepair.html?vessel=' + encodeURIComponent(r.vessel || '') + '#' + encodeURIComponent(trackingIdOf(r));
+}
+
+function renderRepairLinksBar(r) {
+  return `<div class="repair-links-bar" onclick="event.stopPropagation();">
+      <span class="rdl-label" style="margin:0;">Direct links</span>
+      <button class="ract-btn ract-edit" onclick="copyRepairLink('${r.id}','office')" title="${escHtml(repairOfficeLink(r))}">🔗 Copy office link</button>
+      <button class="ract-btn ract-edit" onclick="copyRepairLink('${r.id}','vessel')" title="${escHtml(repairVesselLink(r))}">🚢 Copy vessel link</button>
+    </div>`;
+}
+
+function copyRepairLink(id, which) {
+  const r = getRepair(id); if (!r) return;
+  const url = which === 'vessel' ? repairVesselLink(r) : repairOfficeLink(r);
+  const done = () => showRepairToast('🔗 ' + (which === 'vessel' ? 'Vessel' : 'Office') + ' link to ' + trackingIdOf(r) + ' copied', 'teal');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done).catch(() => window.prompt('Copy this link:', url));
+  } else {
+    window.prompt('Copy this link:', url);
+  }
+}
+
+// Open a request by tracking number (REP-6173) or internal id.
+function openRepairByRef(ref, opts) {
+  const key = String(ref || '').trim().toUpperCase();
+  if (!key) return false;
+  const r = (state.repairRequests || []).find(x => trackingIdOf(x).toUpperCase() === key || String(x.id).toUpperCase() === key);
+  if (!r) {
+    if (!_repairsInitialLoaded) { _pendingDeepLink = ref; return false; }
+    showRepairToast('Repair request ' + ref + ' was not found.', 'critical');
+    return false;
+  }
+  if (currentView !== 'repairs') switchView('repairs');
+  repairFilter.priority = null;
+  document.querySelectorAll('#repairPriorityPills .repair-pill').forEach(p => p.classList.remove('active'));
+  const vf = document.getElementById('repairVesselFilter'); if (vf) vf.value = 'all';
+  const status = r.archived ? 'archived' : 'all';
+  repairFilter.status = status;
+  document.querySelectorAll('#repairStatusPills .repair-pill').forEach(p => {
+    p.classList.remove('active', 'active-all');
+    if ((p.getAttribute('onclick') || '').indexOf("'status','" + status + "'") >= 0) p.classList.add('active');
+  });
+  _openRepairDetailIds.add(r.id);
+  _markNotesSeen(r.id);
+  renderRepairView();
+  setTimeout(() => {
+    const row = document.getElementById('rrow-' + r.id);
+    if (row) {
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row.classList.add('repair-row-flash');
+      setTimeout(() => row.classList.remove('repair-row-flash'), 2600);
+    }
+    if (opts && opts.focusNotes) { const ta = document.getElementById('notes-input-' + r.id); if (ta) ta.focus(); }
+  }, 60);
+  return true;
+}
+
+function _handleRepairHash() {
+  const raw = _pendingDeepLink || decodeURIComponent((location.hash || '').slice(1));
+  _pendingDeepLink = null;
+  if (!raw) return;
+  const ref = raw.replace(/^r=/i, '');
+  if (/^REP-/i.test(ref) || /^r=/i.test(raw)) openRepairByRef(ref);
+}
+window.addEventListener('hashchange', _handleRepairHash);
+
+// Small chip on Fleet View task rows that came from a repair request.
+function linkedRepairChip(t) {
+  let r = null;
+  try { r = getLinkedRepairForTask(t.id); } catch (e) { return ''; }
+  if (!r) return '';
+  const unread = unreadVesselNotes(r);
+  return ` <span class="repair-link-chip" onclick="event.stopPropagation();openRepairByRef('${r.id}')" title="Open repair request ${escHtml(trackingIdOf(r))}">🛠 ${escHtml(trackingIdOf(r))}${unread ? ' · 💬 ' + unread : ''}</span>`;
 }
 
 // ── Generate Repair Report (Excel) ───────────────────

@@ -51,6 +51,14 @@ Owner, priority and due date also stay in sync both ways. A task change that wou
 
 **No deletes.** The office can't delete a request, because that would erase its audit trail. Use **More… → Cancel Request** and then **Archive**. Progress notes are *retracted* (shown struck through, with the reason) instead of being deleted.
 
+**Messages.** Each request has a message thread between the office and the vessel, so questions like "port or starboard pump?" get answered inside the app. In the office it's under the request's detail panel; on the vessel it's the **💬 Messages** button on each card in *Track Status*. Unread messages show as badges on both sides, and the office also gets a toast, a 💬 marker on the Repair Requests tab, an *Unread* filter and an *Unread Vessel Messages* count. Messages can't be edited or deleted. Vessel messages typed offline are queued and sent on reconnect.
+
+**Direct links.** Every request has its own link:
+- Office: `…/index.html#REP-6173` opens Repair Requests with that request expanded and highlighted.
+- Vessel: `…/vesselrepair.html?vessel=MV%20Endeavor#REP-6173` opens *Track Status* on that card with its messages open, after the PIN screen.
+
+Use **Copy office link** or **Copy vessel link** in the request's detail panel to paste them into emails. Dashboard alerts and the 🛠 REP chip on Fleet View tasks also open the request directly.
+
 ---
 
 ## 2. One-time Firebase setup

@@ -248,6 +248,23 @@ with sync_playwright() as p:
     page.evaluate("openRepairEditModal('r1')"); page.wait_for_timeout(200)
     page.locator('#repairEditModal .modal').screenshot(path=OUT + '/05_edit_modal.png')
     page.click("#repairEditModal button:has-text('Cancel')")
+    # ── Direct links + messages (office) ──
+    page.evaluate("setRepairFilter('status','pending',document.querySelector('#repairStatusPills .repair-pill:nth-child(3)'))")
+    page.evaluate("_openRepairDetailIds.clear(); openRepairByRef('REP-2611-TEST1')"); page.wait_for_timeout(300)
+    check('link: opens request even when filtered out', page.is_visible('#rdetail-r1') and page.evaluate("repairFilter.status") == 'all')
+    page.fill('#notes-input-r1', 'Which pump is leaking — port or stbd?'); page.click("#rdetail-r1 button:has-text('Send')"); page.wait_for_timeout(300)
+    n1 = list((db('fleet_repairs/r1/notes') or {}).values())
+    check('office message saved with uid + author', len(n1) == 1 and n1[0]['from'] == 'office' and n1[0]['uid'] == 'office1' and n1[0]['author'] == 'Jason P')
+    page.locator('#rdetail-r1').screenshot(path=OUT + '/07_office_messages.png')
+    page.evaluate("switchView('fleet'); state.activeVesselId='vE'; renderSidebar(); renderContent();"); page.wait_for_timeout(200)
+    chip = page.locator(".repair-link-chip:has-text('REP-2611-TEST1')")
+    check('Fleet View task shows repair chip', chip.count() == 1)
+    chip.click(); page.wait_for_timeout(300)
+    check('chip opens the repair request', page.evaluate('currentView') == 'repairs' and page.is_visible('#rdetail-r1'))
+    page.evaluate("switchView('dashboard')"); page.wait_for_timeout(200)
+    page.goto(BASE + '/index.html#REP-6173'); page.wait_for_timeout(1200)
+    check('link: index.html#REP-6173 opens that request after reload', page.evaluate('currentView') == 'repairs' and page.is_visible('#rdetail-r5'))
+    page.evaluate("_openRepairDetailIds.clear(); renderRepairTable()")
     office_errors = list(errors)
 
     # ── VESSEL PORTAL ──
@@ -289,11 +306,35 @@ with sync_playwright() as p:
     check('vessel: completion logged in audit trail', any(h.get('source') == 'vessel' and h.get('to') == 'completed' for h in r1['history'].values()))
     vp.wait_for_timeout(300)
     vp.screenshot(path=OUT + '/06_vessel_status.png', full_page=True)
+
+    # ── Messages (vessel) ──
+    card = ".request-card:has-text('Fuel pump #2')"
+    vp.evaluate("setStatusFilter('open')"); vp.wait_for_timeout(200)
+    check('vessel: new office message flagged', vp.locator(card + " .msg-new").count() == 1 and 'new message' in vp.inner_text('#requestListWrap'))
+    vp.click(card + " .msg-btn"); vp.wait_for_timeout(200)
+    check('vessel: sees office message', 'port or stbd' in vp.inner_text(card))
+    vp.fill('#msg-input-r1', 'Port side pump. Seal kit fitted, monitoring.'); vp.fill('#msg-name-r1', '2/E Smith')
+    vp.click(card + " .msg-send"); vp.wait_for_timeout(400)
+    vn = [n for n in (vdb('fleet_repairs/r1/notes') or {}).values() if n['from'] == 'vessel']
+    check('vessel: reply saved (no uid, vessel + name)', len(vn) == 1 and 'uid' not in vn[0] and vn[0]['author'] == 'MV Endeavor — 2/E Smith')
+    check('vessel: officer name remembered', vp.evaluate("localStorage.getItem('vt_officer_name')") == '2/E Smith')
+    vp.evaluate("window.__fake.setOnline(false)"); vp.wait_for_timeout(200)
+    vp.fill('#msg-input-r1', 'Sent while offline'); vp.click(card + " .msg-send"); vp.wait_for_timeout(300)
+    check('vessel: offline message shown as waiting', 'waiting to send' in vp.inner_text(card))
+    vp.evaluate("window.__fake.setOnline(true)"); vp.wait_for_timeout(800)
+    check('vessel: offline message delivered on reconnect', any(n['text'] == 'Sent while offline' for n in (vdb('fleet_repairs/r1/notes') or {}).values()))
+    vp.locator(card).screenshot(path=OUT + '/08_vessel_messages.png')
+    vp.goto(BASE + '/vesselrepair.html?vessel=MV%20Endeavor#REP-2611-TEST1'); vp.wait_for_timeout(1200)
+    check('vessel link: opens Track Status on that card with messages', vp.is_visible('#statusView') and vp.is_visible('#msg-input-r1'))
     vessel_errors = list(errors)
 
     # office sees the vessel completion live
     page.bring_to_front(); page.wait_for_timeout(800)
     check('office: vessel completion arrives live (child_changed)', page.evaluate("getRepair('r1').status") == 'completed')
+    page.evaluate("switchView('repairs')"); page.wait_for_timeout(300)
+    check('office: unread badge on row + tab marker', page.locator('#rnb-r1').count() == 1 and 'has-unread-notes' in page.get_attribute('#navRepairs', 'class'))
+    page.evaluate("toggleRepairDetail('r1')"); page.wait_for_timeout(200)
+    check('office: opening the request clears unread', page.locator('#rnb-r1').count() == 0 and page.evaluate("unreadVesselNotes(getRepair('r1'))") == 0)
 
     sp = ctx.new_page(); sp_err = []; sp.on('pageerror', lambda e: sp_err.append(str(e)))
     sp.goto(BASE + '/suppliers.html'); sp.wait_for_timeout(400)

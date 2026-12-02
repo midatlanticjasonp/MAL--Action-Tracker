@@ -157,6 +157,22 @@
       .sort((a, b) => (a.ts || 0) - (b.ts || 0));
   }
 
+  // Two-way messages between vessel and office: notes/{pushKey}
+  //   { ts, from: 'office'|'vessel', author, uid?, text }   (append-only)
+  const NOTE_MAX = 2000;
+  function listNotes(notes) {
+    if (!notes) return [];
+    return Object.keys(notes)
+      .filter(k => notes[k] && notes[k].text)
+      .map(k => Object.assign({ key: k }, notes[k]))
+      .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  }
+  function buildNote(from, author, uid, text, serverTs) {
+    const n = { ts: serverTs, from: from, author: author || (from === 'office' ? 'Office' : 'Vessel'), text: String(text || '').trim().slice(0, NOTE_MAX) };
+    if (uid) n.uid = uid;
+    return n;
+  }
+
   function listHistory(history) {
     if (!history) return [];
     return Object.keys(history)
@@ -322,7 +338,7 @@
   const api = {
     STATUSES, STATUS_META, HOLD_CATEGORIES, ASSIGNEE_TYPES, TRANSITIONS, EDITABLE_FIELDS, FIELD_LABELS,
     normalizeStatus, isOpen, label, shortLabel, getTransition, canTransition, needsReason, allowedTargets,
-    taskStatusForRepair, repairStatusForTask, newTrackingId, listUpdates, listHistory, sameValue, cleanObj,
+    taskStatusForRepair, repairStatusForTask, newTrackingId, listUpdates, listHistory, listNotes, buildNote, NOTE_MAX, sameValue, cleanObj,
     historyEntry, buildTransition, buildEdit, describeHistory, fmtVal
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
