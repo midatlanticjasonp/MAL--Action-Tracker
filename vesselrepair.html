@@ -613,6 +613,30 @@
     transition:all .15s;
   }
   .close-report-btn:hover{background:var(--teal);color:white;}
+
+  /* ── MESSAGES with the office ── */
+  .request-card-footer{gap:8px;flex-wrap:wrap;}
+  .msg-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;background:white;color:var(--text-sec);
+    border:1.5px solid var(--border);border-radius:var(--radius);font-family:'DM Sans',sans-serif;font-size:11.5px;font-weight:600;cursor:pointer;margin-right:auto;}
+  .msg-btn:hover{border-color:var(--teal);color:var(--teal);}
+  .msg-btn .msg-new{background:#c0392b;color:#fff;border-radius:9px;padding:0 6px;font-size:10px;}
+  .msg-panel{margin-top:10px;border-top:1px dashed var(--border);padding-top:10px;}
+  .msg-thread{display:flex;flex-direction:column;gap:7px;max-height:260px;overflow-y:auto;margin-bottom:8px;}
+  .msg{max-width:85%;padding:7px 10px;border-radius:10px;font-size:13px;line-height:1.45;}
+  .msg.from-vessel{align-self:flex-end;background:rgba(0,168,150,.12);border:1px solid rgba(0,168,150,.25);}
+  .msg.from-office{align-self:flex-start;background:#f4f6f8;border:1px solid var(--border);}
+  .msg.queued{opacity:.65;border-style:dashed;}
+  .msg-meta{font-size:10.5px;color:var(--text-dim);margin-bottom:2px;}
+  .msg-text{white-space:pre-wrap;word-break:break-word;}
+  .msg-empty{font-size:12px;color:var(--text-dim);margin-bottom:8px;}
+  .msg-compose{display:flex;flex-direction:column;gap:6px;}
+  .msg-compose textarea{min-height:56px;resize:vertical;}
+  .msg-compose-row{display:flex;gap:6px;align-items:center;}
+  .msg-compose-row input{flex:1;}
+  .msg-send{padding:8px 16px;background:var(--teal);color:#fff;border:none;border-radius:var(--radius);font-weight:600;font-size:12px;cursor:pointer;font-family:'DM Sans',sans-serif;}
+  .unread-banner{background:rgba(192,57,43,.08);border:1px solid rgba(192,57,43,.25);color:#922b21;border-radius:var(--radius);padding:8px 12px;font-size:12.5px;margin-bottom:10px;}
+  .request-card.flash{animation:cardFlash 2.6s ease-out;}
+  @keyframes cardFlash{0%,40%{box-shadow:0 0 0 3px rgba(0,168,150,.45);}100%{box-shadow:none;}}
   .close-report-btn svg{width:13px;height:13px;fill:currentColor;}
 
   /* ── CLOSE / REPORT MODAL ── */
@@ -1584,6 +1608,7 @@ function attachTrackListener(vesselName) {
     document.getElementById('statusFilterRow').style.display = 'flex';
     renderCurrentFilter();
     setStatusTabCount(openRecs.length);
+    applyPortalDeepLink();
   }, err => {
     console.warn('Track status listener failed:', err);
     document.getElementById('requestListWrap').innerHTML =
@@ -1644,7 +1669,10 @@ function renderRequestList(records, mode) {
       : emptyStateHtml('No open repair requests for this vessel right now. All caught up! ✅');
     return;
   }
-  wrap.innerHTML = '<div class="request-list">' + records.map(r => {
+  const drafts = captureDrafts();
+  const unreadCards = records.filter(r => unreadOfficeNotes(r) > 0).length;
+  wrap.innerHTML = (unreadCards ? `<div class="unread-banner">💬 ${unreadCards} request${unreadCards > 1 ? 's have' : ' has'} new message${unreadCards > 1 ? 's' : ''} from the office.</div>` : '')
+    + '<div class="request-list">' + records.map(r => {
     const st = RW.normalizeStatus(r);
     const owner = (r.assignee && r.assignee.name) || r.convertedAssignee || '';
     const ref = r.trackingId || (r.id || '').toUpperCase();
@@ -1661,7 +1689,7 @@ function renderRequestList(records, mode) {
       action = `<button class="close-report-btn" onclick="openViewReportModal('${escHtml(r.id)}')">View Completion Report</button>`;
     }
     return `
-    <div class="request-card${r.safetyRisk ? ' safety' : ''}">
+    <div class="request-card${r.safetyRisk ? ' safety' : ''}" id="card-${escHtml(r.id)}">
       <div class="request-card-top">
         <div>
           <div class="request-card-item">${escHtml(r.item || 'Untitled item')}</div>
@@ -1681,9 +1709,11 @@ function renderRequestList(records, mode) {
       ${owner || r.dueDate ? `<div class="request-card-owner">${owner ? '👤 ' + escHtml(owner) : ''}${owner && r.dueDate ? ' · ' : ''}${r.dueDate ? '📅 Due ' + escHtml(r.dueDate) : ''}</div>` : ''}
       ${cardNote(r, st)}
       <div class="request-card-desc">${escHtml(r.description || '')}</div>
-      <div class="request-card-footer">${action}</div>
+      <div class="request-card-footer">${msgButtonHtml(r)}${action}</div>
+      ${openThreads.has(r.id) ? msgPanelHtml(r) : ''}
     </div>`;
   }).join('') + '</div>';
+  restoreDrafts(drafts);
 }
 
 // ══════════════════════════════════════════════════════
@@ -1836,6 +1866,149 @@ function confirmCloseFromVessel() {
 }
 
 // ══════════════════════════════════════════════════════
+//  MESSAGES WITH THE OFFICE
+//  fleet_repairs/{id}/notes/{key} = { ts, from:'vessel'|'office', author, text }
+// ══════════════════════════════════════════════════════
+const openThreads = new Set();
+const VESSEL_NOTES_SEEN_KEY = 'vt_vessel_notes_seen_v1';
+const OFFICER_NAME_KEY = 'vt_officer_name';
+
+function vesselNotesSeen() { try { return JSON.parse(localStorage.getItem(VESSEL_NOTES_SEEN_KEY) || '{}'); } catch (e) { return {}; } }
+function unreadOfficeNotes(r) {
+  const seen = vesselNotesSeen()[r.id] || 0;
+  return RW.listNotes(r.notes).filter(n => n.from === 'office' && (n.ts || 0) > seen).length;
+}
+function markOfficeNotesSeen(r) {
+  const last = RW.listNotes(r.notes).filter(n => n.from === 'office').reduce((a, n) => Math.max(a, n.ts || 0), 0);
+  if (!last) return;
+  const m = vesselNotesSeen(); if ((m[r.id] || 0) >= last) return;
+  m[r.id] = last;
+  try { localStorage.setItem(VESSEL_NOTES_SEEN_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function findCachedRecord(id) { return openRecordsCache.concat(closedRecordsCache).find(r => r.id === id); }
+
+// Messages typed on this device that are still waiting in the offline queue.
+function queuedNotesFor(id) {
+  const prefix = REPAIRS_PATH + '/' + id + '/notes/';
+  const out = [];
+  readQueue().forEach(e => Object.keys(e.updates || {}).forEach(k => {
+    if (k.indexOf(prefix) === 0) out.push(Object.assign({ key: k.slice(prefix.length), queued: true }, e.updates[k], { ts: e.queuedAt }));
+  }));
+  return out;
+}
+
+function msgButtonHtml(r) {
+  const total = RW.listNotes(r.notes).length + queuedNotesFor(r.id).length;
+  const unread = unreadOfficeNotes(r);
+  const open = openThreads.has(r.id);
+  return `<button class="msg-btn" onclick="toggleThread('${escHtml(r.id)}')">💬 ${open ? 'Hide messages' : 'Messages'}${total && !open ? ' (' + total + ')' : ''}${unread ? ' <span class="msg-new">' + unread + ' new</span>' : ''}</button>`;
+}
+
+function msgPanelHtml(r) {
+  const sent = RW.listNotes(r.notes);
+  const sentKeys = new Set(sent.map(n => n.key));
+  const all = sent.concat(queuedNotesFor(r.id).filter(q => !sentKeys.has(q.key)));
+  const thread = all.length
+    ? `<div class="msg-thread" id="msg-thread-${escHtml(r.id)}">${all.map(n => `
+        <div class="msg ${n.from === 'office' ? 'from-office' : 'from-vessel'}${n.queued ? ' queued' : ''}">
+          <div class="msg-meta">${n.from === 'office' ? '🏢 ' : '🚢 '}<b>${escHtml(n.author || '')}</b> · ${n.ts ? new Date(n.ts).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}${n.queued ? ' · waiting to send' : ''}</div>
+          <div class="msg-text">${escHtml(n.text)}</div>
+        </div>`).join('')}</div>`
+    : `<div class="msg-empty">No messages yet. Send the office a question or an update about this item.</div>`;
+  let savedName = '';
+  try { savedName = localStorage.getItem(OFFICER_NAME_KEY) || ''; } catch (e) {}
+  return `<div class="msg-panel">
+      ${thread}
+      <div class="msg-compose">
+        <textarea class="form-control" id="msg-input-${escHtml(r.id)}" maxlength="${RW.NOTE_MAX}" placeholder="Message to the office…"></textarea>
+        <div class="msg-compose-row">
+          <input class="form-control" id="msg-name-${escHtml(r.id)}" placeholder="Your name / rank" value="${escHtml(savedName)}">
+          <button class="msg-send" onclick="sendVesselNote('${escHtml(r.id)}')">Send</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function toggleThread(id) {
+  if (openThreads.has(id)) openThreads.delete(id);
+  else {
+    openThreads.add(id);
+    const r = findCachedRecord(id); if (r) markOfficeNotesSeen(r);
+  }
+  renderCurrentFilter();
+  if (openThreads.has(id)) scrollThread(id);
+}
+function scrollThread(id) {
+  setTimeout(() => { const th = document.getElementById('msg-thread-' + id); if (th) th.scrollTop = th.scrollHeight; }, 30);
+}
+
+// Keep half-typed messages when the list re-renders on a live update.
+function captureDrafts() {
+  const d = {};
+  document.querySelectorAll('[id^="msg-input-"],[id^="msg-name-"]').forEach(el => { if (el.value) d[el.id] = el.value; });
+  const ae = document.activeElement; if (ae && ae.id) d.__focus = ae.id;
+  return d;
+}
+function restoreDrafts(d) {
+  Object.keys(d || {}).forEach(k => { if (k === '__focus') return; const el = document.getElementById(k); if (el) el.value = d[k]; });
+  if (d && d.__focus) { const el = document.getElementById(d.__focus); if (el) el.focus(); }
+}
+
+function sendVesselNote(id) {
+  const r = findCachedRecord(id);
+  if (!r || r.vessel !== unlockedVessel) { showToast('You can only message about ' + (unlockedVessel || 'your vessel') + '\'s requests.', 'error'); return; }
+  const input = document.getElementById('msg-input-' + id);
+  const nameEl = document.getElementById('msg-name-' + id);
+  const text = (input.value || '').trim();
+  const name = (nameEl.value || '').trim();
+  if (!text) { input.focus(); return; }
+  if (!name) { showToast('Add your name / rank so the office knows who sent it.', 'repair'); nameEl.focus(); return; }
+  try { localStorage.setItem(OFFICER_NAME_KEY, name); } catch (e) {}
+  const key = pushKey();
+  const updates = {};
+  updates[REPAIRS_PATH + '/' + id + '/notes/' + key] = RW.buildNote('vessel', unlockedVessel + ' — ' + name, null, text, serverTs());
+  input.value = '';
+  saveUpdates('Message on ' + (r.item || ''), updates)
+    .then(sent => {
+      showToast(sent ? '💬 Message sent to the office.' : '📦 Message saved — it will send when the connection is restored.', sent ? 'success' : 'repair');
+      renderCurrentFilter(); scrollThread(id);
+    })
+    .catch(() => { input.value = text; showToast('Could not send the message. Please try again.', 'error'); });
+}
+
+// ══════════════════════════════════════════════════════
+//  DIRECT LINKS — vesselrepair.html?vessel=MV%20Endeavor#REP-6173
+// ══════════════════════════════════════════════════════
+let _portalDeepLink = decodeURIComponent((location.hash || '').slice(1)).trim();
+window.addEventListener('hashchange', () => {
+  _portalDeepLink = decodeURIComponent((location.hash || '').slice(1)).trim();
+  applyPortalDeepLink();
+});
+
+function applyPortalDeepLink() {
+  if (!_portalDeepLink || !/^REP-/i.test(_portalDeepLink) || !unlockedVessel) return;
+  if (!trackListenerRef) { switchPortalTab('status'); return; }   // listener will call back once loaded
+  const key = _portalDeepLink.toUpperCase();
+  const match = r => (r.trackingId || '').toUpperCase() === key || String(r.id).toUpperCase() === key;
+  const inOpen = openRecordsCache.find(match);
+  const rec = inOpen || closedRecordsCache.find(match);
+  _portalDeepLink = '';
+  if (!rec) { showToast('Request ' + key + ' was not found for ' + unlockedVessel + '.', 'error'); return; }
+  if (!document.getElementById('statusView').classList.contains('visible')) switchPortalTab('status');
+  currentStatusFilter = inOpen ? 'open' : 'closed';
+  document.getElementById('filterBtnOpen').classList.toggle('active', !!inOpen);
+  document.getElementById('filterBtnClosed').classList.toggle('active', !inOpen);
+  openThreads.add(rec.id);
+  markOfficeNotesSeen(rec);
+  renderCurrentFilter();
+  setTimeout(() => {
+    const card = document.getElementById('card-' + rec.id);
+    if (card) { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 2600); }
+    scrollThread(rec.id);
+  }, 60);
+}
+
+// ══════════════════════════════════════════════════════
 //  VESSEL LOCK SCREEN LOGIC
 // ══════════════════════════════════════════════════════
 function initVesselLock() {
@@ -1918,6 +2091,7 @@ function vesselUnlocked(vessel) {
   loadVessels();
   migrateLegacyQueue();
   flushQueue();
+  if (_portalDeepLink) applyPortalDeepLink();
 }
 
 function switchVessel() {

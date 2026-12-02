@@ -35,6 +35,12 @@
             ".validate": "newData.hasChildren(['ts', 'type', 'actor']) && newData.child('ts').val() === now && (auth != null ? newData.child('uid').val() === auth.uid : (!newData.child('uid').exists() && newData.child('source').val() === 'vessel'))"
           }
         },
+        "notes": {
+          "$nid": {
+            ".write": "!data.exists() && newData.exists() && newData.parent().parent().child('vessel').exists()",
+            ".validate": "newData.hasChildren(['ts', 'from', 'author', 'text']) && newData.child('ts').val() === now && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 2000 && ((newData.child('from').val() === 'office' && (auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && newData.child('uid').val() === auth.uid) || (newData.child('from').val() === 'vessel' && !newData.child('uid').exists()))"
+          }
+        },
         "$field": {
           ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || !data.parent().exists() || ($field.matches(/^(statusChangedAt|statusChangedBy|completedAt|serviceNotes|partsUsed|completedBy|closingRemarks|completedFromVessel|holdCategory|holdReason)$/) && (newData.parent().child('status').val() === 'completed' && data.parent().child('status').isString() && data.parent().child('status').val().matches(/^(pending|approved|in_progress|hold)$/)))"
         }

@@ -81,5 +81,17 @@ check('portal cannot move a request to another vessel', portal.write('/fleet_rep
 check('portal cannot rewrite a work report without completing', portal.write('/fleet_repairs/r1/serviceNotes', 'edited'), false);
 check('portal cannot touch audit entries', portal.write('/fleet_repairs/r1/history/h0', null), false);
 check('portal cannot write office data', portal.write('/vesseltrack/MAL-Fleet-Tracker/vessels', []), false);
+// ── Messages (notes) ──
+const note = (from, extra) => Object.assign({ ts: SV, from, author: from === 'office' ? 'Jason P' : 'MV Endeavor — 2/E', text: 'Which pump, port or stbd?' }, extra || {});
+check('office posts a message', as('office1').write('/fleet_repairs/r1/notes/n1', note('office', { uid: 'office1' })), true);
+check('portal posts a message', portal.write('/fleet_repairs/r1/notes/n2', note('vessel')), true);
+check('portal cannot post as the office', portal.write('/fleet_repairs/r1/notes/n3', note('office')), false);
+check('office message must carry own uid', as('office1').write('/fleet_repairs/r1/notes/n4', note('office', { uid: 'someone' })), false);
+check('empty message rejected', portal.write('/fleet_repairs/r1/notes/n5', note('vessel', { text: '' })), false);
+check('message on a non-existent request rejected', portal.write('/fleet_repairs/nope/notes/n6', note('vessel')), false);
+const db2 = targaryen.database(rules, Object.assign({}, data, { fleet_repairs: Object.assign({}, data.fleet_repairs,
+  { r1: Object.assign({}, data.fleet_repairs.r1, { notes: { n0: { ts: 1, from: 'vessel', author: 'x', text: 'hi' } } }) }) }));
+check('messages cannot be edited', db2.as(null).write('/fleet_repairs/r1/notes/n0/text', 'changed'), false);
+check('messages cannot be deleted (office)', db2.as({ uid: 'office1' }).write('/fleet_repairs/r1/notes/n0', null), false);
 check('office writes Fleet View blob', as('office1').write('/vesseltrack/MAL-Fleet-Tracker/_ts', 5), true);
 console.log('\n' + pass + ' rule checks passed');
