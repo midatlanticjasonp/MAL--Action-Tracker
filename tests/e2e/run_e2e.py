@@ -42,9 +42,13 @@ SEED = {
     'r6': {'id': 'r6', 'vessel': 'MV Ghost', 'item': 'Radar', 'description': 'No picture', 'priority': 'medium',
            'officer': '2/O', 'status': 'approved', 'submittedAt': 1764200000000},
     'r3': {'id': 'r3', 'vessel': 'MV Mariner', 'item': 'Galley fan', 'description': 'Noisy', 'priority': 'low',
-           'officer': 'Cook', 'status': 'archived', 'closedAt': 1764000000000, 'submittedAt': 1763000000000},
-  }
+           'officer': 'Cook', 'status': 'archived', 'closedAt': 1764000000000, 'submittedAt': 1763000000000,
+           'photos': {'oldp1': {'ts': 1763000000000, 'from': 'vessel', 'by': 'Cook', 'stage': 'before', 'kb': 210}}},
+  },
+  'repair_photos': {'r3': {'oldp1': 'data:image/jpeg;base64,' + 'A' * 2000}},
+  'repair_thumbs': {'r3': {'oldp1': 'data:image/jpeg;base64,' + 'A' * 200}},
 }
+FIX = os.path.join(HERE, 'fixtures')
 ACCOUNTS = {'jason@mal.test': {'uid': 'office1', 'password': 'office-pass'},
             'mv-endeavor@vessels.vesseltrack.app': {'uid': 'v_endeavor', 'password': 'ship-pass'}}
 
@@ -265,6 +269,34 @@ with sync_playwright() as p:
     page.goto(BASE + '/index.html#REP-6173'); page.wait_for_timeout(1200)
     check('link: index.html#REP-6173 opens that request after reload', page.evaluate('currentView') == 'repairs' and page.is_visible('#rdetail-r5'))
     page.evaluate("_openRepairDetailIds.clear(); renderRepairTable()")
+
+    # ── Photos (office) ──
+    page.evaluate("openRepairByRef('REP-2611-TEST1')"); page.wait_for_timeout(300)
+    page.click("#rphotos-r1 button:has-text('Add photos')"); page.wait_for_selector('#repairPhotoModal.open')
+    page.set_input_files('#rpmPicker input[type=file]', os.path.join(FIX, 'defect-2.png')); page.wait_for_timeout(1200)
+    check('office: photo preview shown', page.locator('#rpmPicker .rp-preview img').count() == 1)
+    page.click('#rpmUpload'); page.wait_for_timeout(800)
+    pm = list((db('fleet_repairs/r1/photos') or {}).items())
+    full = db('repair_photos/r1/' + pm[0][0]) if pm else ''
+    check('office: photo stored as compressed JPEG with metadata', len(pm) == 1 and pm[0][1]['from'] == 'office' and pm[0][1]['uid'] == 'office1'
+          and full.startswith('data:image/jpeg;base64,') and len(full) < 330000, (len(pm), len(full or '')))
+    check('office: PNG converted, long side ≤ 1280px', pm and max(pm[0][1]['w'], pm[0][1]['h']) == 1280)
+    check('office: thumbnail ≤ 60k chars', len(db('repair_thumbs/r1/' + pm[0][0]) or '') < 60000)
+    page.wait_for_selector('#rphotos-r1 .rp-thumb img', timeout=3000)
+    check('office: thumbnail shown in detail panel', page.locator('#rphotos-r1 .rp-thumb img').count() == 1)
+    check('office: photo count on row', '📷 1' in page.inner_text('#rrow-r1'))
+    page.click('#rphotos-r1 .rp-thumb'); page.wait_for_selector('.rp-viewer.open img', timeout=3000)
+    check('office: viewer opens full-size photo', page.evaluate("document.querySelector('.rp-viewer img').naturalWidth") == 1280 or page.evaluate("document.querySelector('.rp-viewer img').naturalHeight") == 1280)
+    page.keyboard.press('Escape')
+    page.evaluate("openPhotoStorageModal()"); page.wait_for_selector('#photoStorageModal.open')
+    page.select_option('#psMonths', '6'); page.wait_for_timeout(200)
+    check('storage: shows usage and clean-up candidates', 'Photos stored' in page.inner_text('#psBody') and '1</b> photo' in page.inner_html('#psCandidates'))
+    page.locator('#photoStorageModal .modal').screenshot(path=OUT + '/10_photo_storage.png')
+    page.click('#psCleanBtn'); page.wait_for_timeout(600)
+    check('storage: full-size removed, thumbnail + record kept', db('repair_photos/r3/oldp1') is None and db('repair_thumbs/r3/oldp1')
+          and db('fleet_repairs/r3/photos/oldp1/removedAt') and any(h['type'] == 'photos_removed' for h in (db('fleet_repairs/r3/history') or {}).values()))
+    page.click("#photoStorageModal button:has-text('Close')")
+    page.evaluate("_openRepairDetailIds.clear(); renderRepairTable()")
     office_errors = list(errors)
 
     # ── VESSEL PORTAL ──
@@ -279,10 +311,19 @@ with sync_playwright() as p:
     vdb = lambda path: vp.evaluate('p => window.__fake.get(p)', path)
     def fill_form(item):
         vp.select_option('#rfDept', 'Engine'); vp.fill('#rfItem', item); vp.fill('#rfDesc', 'Test description'); vp.fill('#rfOfficer', '3/E Kim')
-    fill_form('Bilge alarm sensor'); vp.click('#submitBtn'); vp.wait_for_timeout(500)
+    fill_form('Bilge alarm sensor')
+    vp.set_input_files('#rfPhotos input[type=file]', [os.path.join(FIX, 'defect-1.jpg'), os.path.join(FIX, 'defect-2.png')])
+    vp.wait_for_timeout(1500)
+    check('vessel: 2 photo previews on the form', vp.locator('#rfPhotos .rp-preview img').count() == 2)
+    vp.click('#submitBtn'); vp.wait_for_timeout(800)
     recs = [r for r in (vdb('fleet_repairs') or {}).values() if r.get('item') == 'Bilge alarm sensor']
     check('vessel: request created with tracking ID + create history', recs and recs[0]['trackingId'].startswith('REP-') and any(h['type'] == 'create' for h in recs[0]['history'].values()))
     check('vessel: receipt shows tracking ID', recs and recs[0]['trackingId'] in vp.inner_text('#successRef'))
+    ph = (recs[0].get('photos') or {}) if recs else {}
+    check('vessel: photos saved with the request (stage "before", no uid)', len(ph) == 2 and all(p['stage'] == 'before' and 'uid' not in p for p in ph.values()))
+    sizes = [len(vdb('repair_photos/' + recs[0]['id'] + '/' + k) or '') for k in ph]
+    check('vessel: 4000x3000 photo shrunk below 330k chars', sizes and all(0 < x < 330000 for x in sizes), sizes)
+    check('vessel: big photos are NOT inside the repair record', all('data:image' not in json.dumps(v) for v in [recs[0]]))
 
     # offline submit → queued → flushed on reconnect
     vp.evaluate("resetForm(); window.__fake.setOnline(false)"); vp.wait_for_timeout(200)
@@ -300,11 +341,18 @@ with sync_playwright() as p:
     check('vessel: does not see other vessels\' requests', 'Galley fan' not in cards and 'Old office-only' not in cards)
     vp.click(".request-card:has-text('Fuel pump #2') .close-report-btn"); vp.wait_for_selector('#crmOverlay.open')
     vp.fill('#crmWorkDone', 'Fitted new seal kit; ran pump 2h, no leaks'); vp.fill('#crmClosedBy', '2/E Smith'); vp.fill('#crmPartsUsed', 'Seal kit 123-456')
-    vp.click('#crmConfirmBtn'); vp.wait_for_timeout(500)
+    vp.set_input_files('#crmPhotos input[type=file]', os.path.join(FIX, 'after-1.jpg')); vp.wait_for_timeout(1200)
+    vp.click('#crmConfirmBtn'); vp.wait_for_timeout(800)
+    after = [p for p in (vdb('fleet_repairs/r1/photos') or {}).values() if p['stage'] == 'after']
+    check('vessel: after photo saved with completion', len(after) == 1 and after[0]['by'] == 'MV Endeavor — 2/E Smith')
     r1 = vdb('fleet_repairs/r1')
     check('vessel: completion → Completed (not Closed)', r1['status'] == 'completed' and r1['completedBy'] == '2/E Smith' and r1.get('completedFromVessel'))
     check('vessel: completion logged in audit trail', any(h.get('source') == 'vessel' and h.get('to') == 'completed' for h in r1['history'].values()))
     vp.wait_for_timeout(300)
+    vp.click(".request-card:has-text('Fuel pump #2') button:has-text('Photos')"); vp.wait_for_timeout(800)
+    check('vessel: card photo gallery shows office + after photos', vp.locator(".request-card:has-text('Fuel pump #2') .rp-thumb img").count() == 2)
+    vp.locator(".request-card:has-text('Fuel pump #2')").screenshot(path=OUT + '/09_vessel_photos.png')
+    vp.click(".request-card:has-text('Fuel pump #2') button:has-text('Hide photos')"); vp.wait_for_timeout(200)
     vp.screenshot(path=OUT + '/06_vessel_status.png', full_page=True)
 
     # ── Messages (vessel) ──

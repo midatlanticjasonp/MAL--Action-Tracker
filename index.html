@@ -17,6 +17,7 @@
 <script src="vendor.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <script src="repair-workflow.js"></script>
+<script src="repair-photos.js"></script>
 <script src="vt-auth.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -287,6 +288,9 @@
         <p id="repairHeaderSub">Live repair &amp; maintenance submissions from vessel officers</p>
       </div>
       <div class="repair-header-actions">
+        <button class="btn btn-ghost" onclick="openPhotoStorageModal()" title="Photo storage usage and clean-up">
+          <svg viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>Photo Storage
+        </button>
         <button class="btn btn-ghost" onclick="generateRepairReport()">
           <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>Generate Report
         </button>
@@ -685,6 +689,37 @@
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeModal('taskModal')">Cancel</button>
       <button class="btn btn-primary" onclick="saveTask()">Save Task</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ REPAIR: ADD PHOTOS MODAL ═══ -->
+<div class="modal-overlay" id="repairPhotoModal">
+  <div class="modal" style="max-width:480px;">
+    <div class="modal-title">
+      <svg viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
+      <span id="rpmTitle">Add photos</span>
+    </div>
+    <div id="rpmPicker"></div>
+    <div class="rcm-err" id="rpmErr" role="alert"></div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('repairPhotoModal')">Cancel</button>
+      <button class="btn btn-primary" id="rpmUpload" onclick="uploadOfficePhotos()">Upload</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ REPAIR: PHOTO STORAGE MODAL ═══ -->
+<div class="modal-overlay" id="photoStorageModal">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-title">
+      <svg viewBox="0 0 24 24"><path d="M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z"/></svg>
+      Photo Storage
+    </div>
+    <div id="psBody"></div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('photoStorageModal')">Close</button>
+      <button class="btn btn-primary" id="psCleanBtn" onclick="runPhotoCleanup()">Remove full-size copies</button>
     </div>
   </div>
 </div>

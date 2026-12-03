@@ -8,6 +8,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
 <script src="repair-workflow.js"></script>
+<script src="repair-photos.js"></script>
 <style>
   /* ── DESIGN TOKENS ── */
   :root {
@@ -616,8 +617,10 @@
 
   /* ── MESSAGES with the office ── */
   .request-card-footer{gap:8px;flex-wrap:wrap;}
+  .request-card-footer{justify-content:flex-start !important;}
+  .request-card-footer .close-report-btn{margin-left:auto;}
   .msg-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;background:white;color:var(--text-sec);
-    border:1.5px solid var(--border);border-radius:var(--radius);font-family:'DM Sans',sans-serif;font-size:11.5px;font-weight:600;cursor:pointer;margin-right:auto;}
+    border:1.5px solid var(--border);border-radius:var(--radius);font-family:'DM Sans',sans-serif;font-size:11.5px;font-weight:600;cursor:pointer;}
   .msg-btn:hover{border-color:var(--teal);color:var(--teal);}
   .msg-btn .msg-new{background:#c0392b;color:#fff;border-radius:9px;padding:0 6px;font-size:10px;}
   .msg-panel{margin-top:10px;border-top:1px dashed var(--border);padding-top:10px;}
@@ -994,6 +997,12 @@
       </label>
     </div>
 
+    <!-- Section: Photos -->
+    <div class="form-section">Photos <span style="font-weight:400;text-transform:none;letter-spacing:0;">(optional)</span></div>
+    <div class="form-group">
+      <div id="rfPhotos"></div>
+    </div>
+
     <!-- Section: Submitting Officer -->
     <div class="form-section">Submitting Officer</div>
     <div class="form-group">
@@ -1080,6 +1089,10 @@
       <div class="form-group">
         <label>Parts / Materials Used</label>
         <textarea class="form-control" id="crmPartsUsed" rows="2" placeholder="List any parts replaced or materials consumed (include part numbers if applicable)…"></textarea>
+      </div>
+      <div class="form-group">
+        <label>After-repair photos <span style="font-weight:400;">(optional)</span></label>
+        <div id="crmPhotos"></div>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -1203,6 +1216,7 @@ function initFirebase() {
   try {
     const app = firebase.initializeApp(FIREBASE_CONFIG, 'vessel_repair_portal');
     db = firebase.database(app);
+    RepairPhotos.init(db, id => (findCachedRecord(id) || {}).photos);
 
     // Connectivity check using .info/connected
     db.ref('.info/connected').on('value', snap => {
@@ -1324,7 +1338,21 @@ function writeQueue(q) { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)
 function enqueueUpdate(label, updates, vessel) {
   const q = readQueue();
   q.push({ qid: uid(), label: label, vessel: vessel || unlockedVessel, updates: updates, queuedAt: Date.now() });
-  writeQueue(q);
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); return true; }
+  catch (e) {
+    // Device storage full (photos are the big part) — keep the text, drop the photos.
+    const slim = {};
+    let dropped = 0;
+    Object.keys(updates).forEach(k => {
+      if (/^(repair_photos|repair_thumbs)\//.test(k) || /\/photos\//.test(k)) dropped++; else slim[k] = updates[k];
+    });
+    if (!dropped) return false;
+    q[q.length - 1].updates = slim;
+    q[q.length - 1].photosDropped = true;
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e2) { return false; }
+    showToast('⚠️ Not enough space on this device to keep the photos offline — the report is saved without them. Add the photos again once back online.', 'error');
+    return true;
+  }
 }
 
 // Convert v1 queue entries (whole records) into v2 multi-path updates.
@@ -1376,11 +1404,11 @@ function saveUpdates(label, updates) {
   if (db && isOnline) {
     return db.ref().update(updates).then(() => true).catch(err => {
       if (err && /permission/i.test(err.code || err.message || '')) throw err;
-      enqueueUpdate(label, updates);
+      if (!enqueueUpdate(label, updates)) throw new Error('Device storage is full');
       return false;
     });
   }
-  enqueueUpdate(label, updates);
+  if (!enqueueUpdate(label, updates)) return Promise.reject(new Error('Device storage is full'));
   return Promise.resolve(false);
 }
 
@@ -1436,7 +1464,16 @@ function submitRepairRequest() {
   btn.disabled = true;
   btn.innerHTML = '⏳ Submitting…';
 
-  saveUpdates('New request ' + item, buildCreateUpdates(record, officer))
+  submitPicker.getPhotos()
+    .then(photos => {
+      const updates = buildCreateUpdates(record, officer);
+      if (photos.length) {
+        Object.assign(updates, RepairPhotos.buildUpdates(record.id, photos,
+          { from: 'vessel', by: vessel + ' — ' + officer, stage: 'before' }, pushKey, serverTs()));
+      }
+      record.photoCount = photos.length;
+      return saveUpdates('New request ' + item, updates);
+    })
     .then(sent => finalizeSubmit(record, sent))
     .catch(err => {
       console.warn('Submit rejected:', err);
@@ -1461,8 +1498,9 @@ function finalizeSubmit(record, sentToFirebase) {
   // Populate the printable receipt
   populateReceipt(record);
 
+  const photoTxt = record.photoCount ? ' (' + record.photoCount + ' photo' + (record.photoCount > 1 ? 's' : '') + ')' : '';
   const msg = sentToFirebase
-    ? '✅ Request submitted and sent to Fleet Manager.'
+    ? '✅ Request submitted and sent to Fleet Manager' + photoTxt + '.'
     : '📦 Saved on this device — will sync automatically when connection is restored.';
   showToast(msg, sentToFirebase ? 'success' : 'repair');
 }
@@ -1525,6 +1563,7 @@ function resetForm() {
   btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg> Submit Request';
 
   document.getElementById('successState').classList.remove('visible');
+  if (submitPicker) submitPicker.clear();
   document.getElementById('formBody').style.display   = '';
   document.getElementById('formFooter').style.display = '';
 }
@@ -1709,11 +1748,25 @@ function renderRequestList(records, mode) {
       ${owner || r.dueDate ? `<div class="request-card-owner">${owner ? '👤 ' + escHtml(owner) : ''}${owner && r.dueDate ? ' · ' : ''}${r.dueDate ? '📅 Due ' + escHtml(r.dueDate) : ''}</div>` : ''}
       ${cardNote(r, st)}
       <div class="request-card-desc">${escHtml(r.description || '')}</div>
-      <div class="request-card-footer">${msgButtonHtml(r)}${action}</div>
+      <div class="request-card-footer">${msgButtonHtml(r)}${photoButtonHtml(r)}${action}</div>
+      ${openPhotos.has(r.id) ? '<div class="msg-panel">' + RepairPhotos.galleryHtml(r.id, r.photos) + '</div>' : ''}
       ${openThreads.has(r.id) ? msgPanelHtml(r) : ''}
     </div>`;
   }).join('') + '</div>';
   restoreDrafts(drafts);
+  RepairPhotos.hydrate(wrap);
+}
+
+// ── Photos on cards ──
+const openPhotos = new Set();
+function photoButtonHtml(r) {
+  const n = RepairPhotos.count(r.photos);
+  if (!n) return '';
+  return `<button class="msg-btn" onclick="togglePhotos('${escHtml(r.id)}')">📷 ${openPhotos.has(r.id) ? 'Hide photos' : 'Photos (' + n + ')'}</button>`;
+}
+function togglePhotos(id) {
+  if (openPhotos.has(id)) openPhotos.delete(id); else openPhotos.add(id);
+  renderCurrentFilter();
 }
 
 // ══════════════════════════════════════════════════════
@@ -1752,6 +1805,7 @@ function openCloseModal(id) {
   document.getElementById('crmPartsUsed').value = '';
   document.getElementById('crmClosedBy').value  = '';
   document.getElementById('crmRemarks').value   = '';
+  if (afterPicker) afterPicker.clear();
   ['crmWorkDone','crmClosedBy'].forEach(fid => document.getElementById(fid).classList.remove('error'));
   document.getElementById('errCrmWorkDone').classList.remove('visible');
   document.getElementById('errCrmClosedBy').classList.remove('visible');
@@ -1848,11 +1902,21 @@ function confirmCloseFromVessel() {
   const updates = {};
   Object.keys(built.updates).forEach(k => { updates[REPAIRS_PATH + '/' + id + '/' + k] = built.updates[k]; });
 
+  if (RepairPhotos.count(req.photos) + afterPicker.count() > RepairPhotos.MAX_PER_REQUEST) {
+    showToast('This request already has ' + RepairPhotos.count(req.photos) + ' photos — the limit is ' + RepairPhotos.MAX_PER_REQUEST + '. Remove some of the new ones.', 'error');
+    return;
+  }
+
   const btn = document.getElementById('crmConfirmBtn');
   btn.disabled = true;
   btn.innerHTML = '⏳ Saving…';
 
-  saveUpdates('Completion ' + (req.item || ''), updates)
+  afterPicker.getPhotos()
+    .then(photos => {
+      if (photos.length) Object.assign(updates, RepairPhotos.buildUpdates(id, photos,
+        { from: 'vessel', by: unlockedVessel + ' — ' + closedBy, stage: 'after' }, pushKey, serverTs()));
+      return saveUpdates('Completion ' + (req.item || ''), updates);
+    })
     .then(sent => {
       showToast(sent ? '☑️ Completion reported — the office will verify and close it.'
                      : '📦 Saved on this device — will sync when the connection is restored.', sent ? 'success' : 'repair');
@@ -2105,6 +2169,8 @@ function switchVessel() {
 // ══════════════════════════════════════════════════════
 //  INIT
 // ══════════════════════════════════════════════════════
+const submitPicker = RepairPhotos.createPicker(document.getElementById('rfPhotos'), { label: 'Add photos of the defect' });
+const afterPicker = RepairPhotos.createPicker(document.getElementById('crmPhotos'), { label: 'Add after photos' });
 initVesselLock();
 initFirebase();
 loadVessels();

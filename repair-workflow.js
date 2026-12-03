@@ -328,6 +328,7 @@
         break;
       }
       case 'progress': parts.push('Progress note added: "' + (h.text || '') + '"'); break;
+      case 'photos_removed': parts.push('Full-size copies of ' + (h.count || '') + ' photo(s) removed (thumbnails kept)'); break;
       case 'progress_retract': parts.push('Progress note retracted: "' + (h.text || '') + '"'); break;
       default: parts.push(h.type || 'Change');
     }

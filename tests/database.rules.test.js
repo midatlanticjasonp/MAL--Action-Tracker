@@ -93,5 +93,34 @@ const db2 = targaryen.database(rules, Object.assign({}, data, { fleet_repairs: O
   { r1: Object.assign({}, data.fleet_repairs.r1, { notes: { n0: { ts: 1, from: 'vessel', author: 'x', text: 'hi' } } }) }) }));
 check('messages cannot be edited', db2.as(null).write('/fleet_repairs/r1/notes/n0/text', 'changed'), false);
 check('messages cannot be deleted (office)', db2.as({ uid: 'office1' }).write('/fleet_repairs/r1/notes/n0', null), false);
+// ── Photos ──
+const JPG = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
+const pmeta = (from, extra) => Object.assign({ ts: SV, from, by: 'x', stage: from === 'office' ? 'office' : 'before', kb: 200 }, extra || {});
+check('portal adds photo (meta + thumb + full in one update)', portal.update('/', {
+  'fleet_repairs/r1/photos/p1': pmeta('vessel'), 'repair_thumbs/r1/p1': JPG, 'repair_photos/r1/p1': JPG }), true);
+check('portal submits new request with photos in one update', portal.update('/', {
+  'fleet_repairs/new9/id': 'new9', 'fleet_repairs/new9/vessel': 'MV Endeavor', 'fleet_repairs/new9/status': 'pending',
+  'fleet_repairs/new9/photos/p1': pmeta('vessel'), 'repair_thumbs/new9/p1': JPG, 'repair_photos/new9/p1': JPG }), true);
+check('photo data without its metadata rejected', portal.write('/repair_photos/r1/px', JPG), false);
+check('photo for a non-existent request rejected', portal.update('/', {
+  'fleet_repairs/ghost/photos/p1': pmeta('vessel'), 'repair_photos/ghost/p1': JPG }), false);
+check('non-JPEG data rejected', portal.update('/', {
+  'fleet_repairs/r1/photos/p2': pmeta('vessel'), 'repair_photos/r1/p2': 'data:text/html;base64,AAAA' }), false);
+check('oversized photo rejected', portal.update('/', {
+  'fleet_repairs/r1/photos/p3': pmeta('vessel'), 'repair_photos/r1/p3': 'data:image/jpeg;base64,' + 'A'.repeat(460000) }), false);
+check('portal cannot post a photo as the office', portal.update('/', {
+  'fleet_repairs/r1/photos/p4': pmeta('office'), 'repair_photos/r1/p4': JPG }), false);
+check('office adds photo with own uid', as('office1').update('/', {
+  'fleet_repairs/r1/photos/p5': pmeta('office', { uid: 'office1' }), 'repair_thumbs/r1/p5': JPG, 'repair_photos/r1/p5': JPG }), true);
+const db3 = targaryen.database(rules, Object.assign({}, data, {
+  fleet_repairs: Object.assign({}, data.fleet_repairs, { r1: Object.assign({}, data.fleet_repairs.r1, { photos: { p0: { ts: 1, from: 'vessel', by: 'x', stage: 'before', kb: 200 } } }) }),
+  repair_photos: { r1: { p0: JPG } }, repair_thumbs: { r1: { p0: JPG } } }));
+check('anyone can view a request\'s photos by id', db3.as(null).read('/repair_photos/r1/p0'), true);
+check('photos cannot be listed across all requests', db3.as(null).read('/repair_photos'), false);
+check('portal cannot delete or replace a photo', db3.as(null).write('/repair_photos/r1/p0', null), false);
+check('portal cannot delete photo metadata', db3.as(null).write('/fleet_repairs/r1/photos/p0', null), false);
+check('office clean-up: remove full-size copy + mark metadata', db3.as({ uid: 'office1' }).update('/', {
+  'repair_photos/r1/p0': null, 'fleet_repairs/r1/photos/p0/removedAt': SV, 'fleet_repairs/r1/photos/p0/removedBy': 'Jason P' }), true);
+check('office cannot delete photo metadata (record kept)', db3.as({ uid: 'office1' }).write('/fleet_repairs/r1/photos/p0', null), false);
 check('office writes Fleet View blob', as('office1').write('/vesseltrack/MAL-Fleet-Tracker/_ts', 5), true);
 console.log('\n' + pass + ' rule checks passed');
