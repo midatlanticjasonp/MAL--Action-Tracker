@@ -41,8 +41,32 @@
             ".validate": "newData.hasChildren(['ts', 'from', 'author', 'text']) && newData.child('ts').val() === now && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 2000 && ((newData.child('from').val() === 'office' && (auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && newData.child('uid').val() === auth.uid) || (newData.child('from').val() === 'vessel' && !newData.child('uid').exists()))"
           }
         },
+        "photos": {
+          "$pid": {
+            ".write": "(!data.exists() && newData.exists() && newData.parent().parent().child('vessel').exists()) || ((auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && data.exists() && newData.exists())",
+            ".validate": "data.exists() || (newData.hasChildren(['ts', 'from', 'by', 'stage', 'kb']) && newData.child('ts').val() === now && newData.child('kb').isNumber() && newData.child('kb').val() <= 400 && ((newData.child('from').val() === 'office' && (auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && newData.child('uid').val() === auth.uid) || (newData.child('from').val() === 'vessel' && !newData.child('uid').exists())))"
+          }
+        },
         "$field": {
           ".write": "(auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') || !data.parent().exists() || ($field.matches(/^(statusChangedAt|statusChangedBy|completedAt|serviceNotes|partsUsed|completedBy|closingRemarks|completedFromVessel|holdCategory|holdReason)$/) && (newData.parent().child('status').val() === 'completed' && data.parent().child('status').isString() && data.parent().child('status').val().matches(/^(pending|approved|in_progress|hold)$/)))"
+        }
+      }
+    },
+    "repair_photos": {
+      "$id": {
+        ".read": "true",
+        "$pid": {
+          ".write": "(!data.exists() && newData.exists() && newData.parent().parent().parent().child('fleet_repairs').child($id).child('vessel').exists() && newData.parent().parent().parent().child('fleet_repairs').child($id).child('photos').child($pid).exists()) || ((auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && !newData.exists())",
+          ".validate": "newData.isString() && newData.val().beginsWith('data:image/jpeg;base64,') && newData.val().length <= 450000"
+        }
+      }
+    },
+    "repair_thumbs": {
+      "$id": {
+        ".read": "true",
+        "$pid": {
+          ".write": "(!data.exists() && newData.exists() && newData.parent().parent().parent().child('fleet_repairs').child($id).child('vessel').exists() && newData.parent().parent().parent().child('fleet_repairs').child($id).child('photos').child($pid).exists()) || ((auth != null && root.child('users').child(auth.uid).child('role').val() === 'office') && !newData.exists())",
+          ".validate": "newData.isString() && newData.val().beginsWith('data:image/jpeg;base64,') && newData.val().length <= 60000"
         }
       }
     }

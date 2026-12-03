@@ -59,6 +59,12 @@ Owner, priority and due date also stay in sync both ways. A task change that wou
 
 Use **Copy office link** or **Copy vessel link** in the request's detail panel to paste them into emails. Dashboard alerts and the 🛠 REP chip on Fleet View tasks also open the request directly.
 
+**Photos.** Vessels can attach up to 3 photos when submitting a request and up to 3 "after" photos when reporting completion. The office can add photos to any request (📷 Add photos in the detail panel). A request holds at most 9.
+- **Shrunk before upload:** every photo is resized in the browser to a full-size copy of about 1280px (roughly 150–250 KB) and a thumbnail of about 240px (10–20 KB). An 8 MB phone photo becomes about 0.25 MB.
+- **Stored separately:** photos go in the Realtime Database under `repair_photos/` and `repair_thumbs/`, not in the repair record, and load only when someone opens a request. Cloud Storage would need the paid Blaze plan, so this keeps everything on the free Spark plan (1 GB stored, 10 GB/month downloaded).
+- **Capacity:** about 4,000 photos fit in 1 GB. **Repair Requests → Photo Storage** shows the space used and can remove the *full-size* copies from requests closed or cancelled more than 3/6/12/24 months ago. Thumbnails and the record stay, and the clean-up is logged in the audit trail.
+- **Offline:** photos taken offline are queued on the device with the report. If the device runs out of storage space, the report is still saved, the photos are dropped, and the user is told to add them again once back online.
+
 ---
 
 ## 2. One-time Firebase setup

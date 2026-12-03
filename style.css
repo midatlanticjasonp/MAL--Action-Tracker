@@ -1066,3 +1066,11 @@
 .view-tab.has-unread-notes{position:relative;}
 .view-tab.has-unread-notes::after{content:'💬';font-size:11px;margin-left:4px;}
 .linked-repair-note a{color:var(--teal);}
+
+/* ══ Photos ══ */
+.ps-usage{display:flex;flex-direction:column;gap:6px;}
+.ps-row{display:flex;justify-content:space-between;font-size:13px;}
+.ps-bar{height:8px;border-radius:4px;background:var(--surface2);border:1px solid var(--border);overflow:hidden;}
+.ps-fill{height:100%;background:var(--teal);}
+.ps-fill.ps-warn{background:var(--amber);}
+.ps-note{font-size:12px;color:var(--text-sec);line-height:1.5;}

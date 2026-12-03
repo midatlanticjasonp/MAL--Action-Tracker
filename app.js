@@ -173,6 +173,7 @@ function _initFirebase(cfgStr, roomId, showToastMsg) {
     }
     fbApp = firebase.initializeApp(cfg,'vt_main');
     db=firebase.database(fbApp); syncRef=db.ref('vesseltrack/'+roomId);
+    RepairPhotos.init(db, id => (getRepair(id) || {}).photos);
     syncConfig = { enabled:true, roomId, firebaseConfigStr:cfgStr };
     saveSyncConfig();
     // Nothing is read from or written to Firebase until the user signs in.
@@ -3747,6 +3748,7 @@ function renderRepairTable() {
   };
 
   rows.forEach(r => { if (_openRepairDetailIds.has(r.id)) _markNotesSeen(r.id); });
+  setTimeout(() => rows.forEach(r => { if (_openRepairDetailIds.has(r.id)) renderRepairPhotosInto(r.id); }), 0);
 
   tbody.innerHTML = rows.map(r => {
     const st = repairStatus(r);
@@ -3755,6 +3757,8 @@ function renderRepairTable() {
     const noteCount = RW.listNotes(r.notes).length;
     const noteBadge = unreadN ? `<span class="note-badge" id="rnb-${r.id}" title="${unreadN} new message(s) from the vessel">💬 ${unreadN} new</span>`
       : noteCount ? `<span class="note-count" title="${noteCount} message(s)">💬 ${noteCount}</span>` : '';
+    const photoN = RepairPhotos.count(r.photos);
+    const photoChip = photoN ? `<span class="note-count" title="${photoN} photo(s)">📷 ${photoN}</span>` : '';
     const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
     const risk = r.safetyRisk ? '<span class="risk-flag">⚠ RISK</span>' : '<span style="color:var(--text-dim);font-size:12px;">—</span>';
     const owner = assigneeName(r);
@@ -3790,7 +3794,7 @@ function renderRepairTable() {
       <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;"><span class="tracking-badge">${escHtml(tid)}</span></td>
       <td style="font-weight:600;color:var(--teal);">${escHtml(r.vessel||'—')}</td>
       <td style="font-size:12px;color:var(--text-sec);">${escHtml(r.department||'—')}</td>
-      <td style="font-weight:500;">${escHtml(r.item||'—')} ${noteBadge}</td>
+      <td style="font-weight:500;">${escHtml(r.item||'—')} ${noteBadge}${photoChip}</td>
       <td>${PRI_MAP[r.priority]||escHtml(r.priority||'—')}</td>
       <td>${risk}</td>
       <td style="font-size:12px;">${escHtml(r.officer||'—')}</td>
@@ -3821,6 +3825,7 @@ function renderRepairTable() {
           ${r.completedAt ? detail('Completed', `${fmtDateTime(r.completedAt)}${r.completedBy ? ' · ' + escHtml(r.completedBy) : ''}`) : ''}
           ${r.closedAt ? detail('Closed / Verified', `${fmtDateTime(r.closedAt)}${r.closedBySupervisor ? ' · ' + escHtml(r.closedBySupervisor) : ''}`) : ''}
           <div class="rdl-item" style="grid-column:1/-1;">${renderRepairLinksBar(r)}</div>
+          <div class="rdl-item" style="grid-column:1/-1;" id="rphotos-${r.id}"></div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderRepairNotesBlock(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderStatusUpdatesBlock(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderRepairHistoryBlock(r)}</div>
@@ -4031,6 +4036,7 @@ function toggleRepairDetail(id) {
   row.style.display = willOpen ? 'table-row' : 'none';
   if (willOpen) {
     _openRepairDetailIds.add(id);
+    renderRepairPhotosInto(id);
     if (unreadVesselNotes(getRepair(id) || {})) {
       _markNotesSeen(id);
       const b = document.getElementById('rnb-' + id); if (b) b.remove();
@@ -4251,6 +4257,144 @@ function linkedRepairChip(t) {
   return ` <span class="repair-link-chip" onclick="event.stopPropagation();openRepairByRef('${r.id}')" title="Open repair request ${escHtml(trackingIdOf(r))}">🛠 ${escHtml(trackingIdOf(r))}${unread ? ' · 💬 ' + unread : ''}</span>`;
 }
 
+// ══════════════════════════════════════════════════════
+//  PHOTOS — stored in the Realtime Database (free Spark plan)
+//  See repair-photos.js for the storage layout and size limits.
+// ══════════════════════════════════════════════════════
+const PHOTO_FREE_TIER_MB = 1024;   // Realtime Database free storage (shared with all tracker data)
+let _officePicker = null, _photoModalRepairId = null;
+
+function renderRepairPhotosInto(id) {
+  const el = document.getElementById('rphotos-' + id);
+  const r = getRepair(id);
+  if (!el || !r) return;
+  const n = RepairPhotos.count(r.photos);
+  const canAdd = n < RepairPhotos.MAX_PER_REQUEST;
+  el.innerHTML = `<div class="rdl-label" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;">Photos${n ? ' (' + n + ')' : ''}
+      ${canAdd ? `<button class="ract-btn ract-edit" style="text-transform:none;letter-spacing:0;" onclick="event.stopPropagation();openOfficePhotoModal('${r.id}')">📷 Add photos</button>` : ''}</div>`
+    + (n ? RepairPhotos.galleryHtml(r.id, r.photos) : '<div class="status-update-empty">No photos yet.</div>');
+  RepairPhotos.hydrate(el);
+}
+
+function openOfficePhotoModal(id) {
+  const r = getRepair(id); if (!r) return;
+  _photoModalRepairId = id;
+  const room = RepairPhotos.MAX_PER_REQUEST - RepairPhotos.count(r.photos);
+  document.getElementById('rpmTitle').textContent = 'Add photos — ' + trackingIdOf(r);
+  document.getElementById('rpmErr').textContent = '';
+  _officePicker = RepairPhotos.createPicker(document.getElementById('rpmPicker'),
+    { max: Math.max(1, Math.min(RepairPhotos.MAX_PER_ACTION, room)), label: 'Choose photos' });
+  openModal('repairPhotoModal');
+}
+
+function uploadOfficePhotos() {
+  const id = _photoModalRepairId; const r = getRepair(id);
+  if (!r || !_officePicker) return;
+  if (!_officePicker.count()) { document.getElementById('rpmErr').textContent = 'Choose at least one photo.'; return; }
+  const btn = document.getElementById('rpmUpload');
+  btn.disabled = true; btn.textContent = 'Uploading…';
+  _officePicker.getPhotos().then(photos => {
+    if (!photos.length) throw new Error('None of the selected files could be read as photos.');
+    const a = currentActor();
+    const updates = RepairPhotos.buildUpdates(id, photos, { from: 'office', by: a.name, uid: a.uid, stage: 'office' }, newPushKey, serverTs());
+    // local copy of the metadata so the gallery updates immediately
+    Object.keys(updates).forEach(k => {
+      const m = k.match(/^fleet_repairs\/[^/]+\/photos\/(.+)$/);
+      if (m) _setPath(r, 'photos/' + m[1], Object.assign({}, updates[k], { ts: Date.now() }));
+    });
+    return db.ref().update(updates).then(() => photos.length);
+  }).then(n => {
+    closeModal('repairPhotoModal');
+    _openRepairDetailIds.add(id);
+    _afterRepairChange(id);
+    showRepairToast('📷 ' + n + ' photo' + (n > 1 ? 's' : '') + ' added to ' + trackingIdOf(r), 'teal');
+  }).catch(err => {
+    document.getElementById('rpmErr').textContent = 'Upload failed: ' + (err.message || err);
+  }).finally(() => { btn.disabled = false; btn.textContent = 'Upload'; });
+}
+
+// ── Storage usage + clean-up ──────────────────────────
+function _photoStats() {
+  let photos = 0, kb = 0, fullKb = 0, removed = 0;
+  (state.repairRequests || []).forEach(r => RepairPhotos.listMeta(r.photos).forEach(p => {
+    photos++;
+    if (p.removedAt) { removed++; kb += Math.round((p.kb || 0) * 0.08); }   // thumbnail only
+    else { kb += p.kb || 0; fullKb += Math.round((p.kb || 0) * 0.92); }
+  }));
+  return { photos, kb, fullKb, removed };
+}
+
+function _cleanupCandidates(months) {
+  const cutoff = Date.now() - months * 30.44 * 86400000;
+  const out = [];
+  (state.repairRequests || []).forEach(r => {
+    const st = repairStatus(r);
+    const doneAt = st === 'closed' ? r.closedAt : st === 'cancelled' ? r.cancelledAt : null;
+    if (!doneAt || doneAt > cutoff) return;
+    RepairPhotos.listMeta(r.photos).forEach(p => { if (!p.removedAt) out.push({ r, p }); });
+  });
+  return out;
+}
+
+function renderPhotoStorageBody() {
+  const st = _photoStats();
+  const mb = st.kb / 1024;
+  const pct = Math.min(100, (mb / PHOTO_FREE_TIER_MB) * 100);
+  const months = parseInt(document.getElementById('psMonths')?.value || '12', 10);
+  const cands = _cleanupCandidates(months);
+  const freeMb = cands.reduce((a, c) => a + (c.p.kb || 0) * 0.92, 0) / 1024;
+  document.getElementById('psBody').innerHTML = `
+    <div class="ps-usage">
+      <div class="ps-row"><span>Photos stored</span><b>${st.photos}${st.removed ? ' <span style="font-weight:400;color:var(--text-dim);">(' + st.removed + ' thumbnail-only)</span>' : ''}</b></div>
+      <div class="ps-row"><span>Approx. space used by photos</span><b>${mb < 1 ? Math.round(st.kb) + ' KB' : mb.toFixed(1) + ' MB'}</b></div>
+      <div class="ps-bar"><div class="ps-fill${pct > 75 ? ' ps-warn' : ''}" style="width:${Math.max(pct, 0.5)}%"></div></div>
+      <div class="ps-note">${pct.toFixed(1)}% of the 1 GB free database allowance (shared with all tracker data). Check exact figures in Firebase → Realtime Database → Usage.</div>
+    </div>
+    <div class="re-section" style="margin-top:16px;">Clean up</div>
+    <div class="ps-note" style="margin-bottom:8px;">Removes the <b>full-size</b> copies of photos on requests that were Closed or Cancelled a while ago. Thumbnails stay on the record, and the clean-up is logged in each request's audit trail. Download any photo you need to keep from its viewer first.</div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;">
+      <span>Closed / cancelled more than</span>
+      <select class="form-control" id="psMonths" style="width:auto;height:32px;" onchange="renderPhotoStorageBody()">
+        ${[3, 6, 12, 24].map(m => `<option value="${m}"${m === months ? ' selected' : ''}>${m} months</option>`).join('')}
+      </select><span>ago</span>
+    </div>
+    <div class="ps-note" style="margin-top:8px;" id="psCandidates"><b>${cands.length}</b> photo${cands.length === 1 ? '' : 's'} on ${new Set(cands.map(c => c.r.id)).size} request(s) — frees about <b>${freeMb.toFixed(1)} MB</b>.</div>`;
+  const btn = document.getElementById('psCleanBtn');
+  btn.disabled = !cands.length;
+}
+
+function openPhotoStorageModal() { renderPhotoStorageBody(); openModal('photoStorageModal'); }
+
+function runPhotoCleanup() {
+  const months = parseInt(document.getElementById('psMonths').value, 10);
+  const cands = _cleanupCandidates(months);
+  if (!cands.length) return;
+  if (!confirm('Remove the full-size copies of ' + cands.length + ' photo(s) from requests closed or cancelled more than ' + months + ' months ago?\n\nThumbnails are kept. This cannot be undone.')) return;
+  const a = currentActor();
+  const updates = {};
+  const perRepair = {};
+  cands.forEach(({ r, p }) => {
+    updates['repair_photos/' + r.id + '/' + p.pid] = null;
+    updates['fleet_repairs/' + r.id + '/photos/' + p.pid + '/removedAt'] = serverTs();
+    updates['fleet_repairs/' + r.id + '/photos/' + p.pid + '/removedBy'] = a.name;
+    perRepair[r.id] = (perRepair[r.id] || 0) + 1;
+    RepairPhotos.forget(r.id, p.pid);
+  });
+  Object.keys(perRepair).forEach(id => {
+    updates['fleet_repairs/' + id + '/history/' + newPushKey()] = RW.historyEntry(a, 'photos_removed',
+      { count: perRepair[id], reason: 'Storage clean-up: full-size copies removed (closed/cancelled > ' + months + ' months)' }, serverTs());
+  });
+  const btn = document.getElementById('psCleanBtn');
+  btn.disabled = true; btn.textContent = 'Removing…';
+  db.ref().update(updates).then(() => {
+    cands.forEach(({ r, p }) => _setPath(r, 'photos/' + p.pid + '/removedAt', Date.now()));
+    showRepairToast('🧹 Removed ' + cands.length + ' full-size photo(s). Thumbnails kept.', 'teal');
+    renderPhotoStorageBody();
+    _afterRepairChange(null);
+  }).catch(err => showRepairToast('⚠️ Clean-up failed: ' + (err.message || err), 'critical'))
+    .finally(() => { btn.textContent = 'Remove full-size copies'; });
+}
+
 // ── Generate Repair Report (Excel) ───────────────────
 function generateRepairReport() {
   const requests = state.repairRequests || [];
@@ -4263,7 +4407,7 @@ function generateRepairReport() {
     'Tracking #', 'Vessel', 'Department', 'Item / Equipment',
     'Priority', 'Safety Risk', 'Submitted By', 'Date Submitted',
     'Status', 'Hold Category', 'Assigned Owner', 'Owner Type', 'Due Date', 'Overdue',
-    'Linked Task ID', 'Completed At', 'Closed At', 'Archived'
+    'Linked Task ID', 'Completed At', 'Closed At', 'Archived', 'Photos', 'Messages'
   ];
   const priLabel = { critical:'Critical', high:'High', medium:'Medium', low:'Low' };
   const fmt = ts => ts ? new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
@@ -4277,11 +4421,12 @@ function generateRepairReport() {
       RW.label(st), st === 'hold' ? (RW.HOLD_CATEGORIES[r.holdCategory] || '') : '',
       assigneeName(r)||'—', (r.assignee && RW.ASSIGNEE_TYPES[r.assignee.type]) || '—',
       r.dueDate || '—', isRepairOverdue(r) ? 'YES' : '',
-      r.convertedTaskId||'—', fmt(r.completedAt), fmt(r.closedAt), r.archived ? 'Yes' : ''
+      r.convertedTaskId||'—', fmt(r.completedAt), fmt(r.closedAt), r.archived ? 'Yes' : '',
+      RepairPhotos.count(r.photos), RW.listNotes(r.notes).length
     ];
   };
   const colWidths = [{wch:16},{wch:20},{wch:14},{wch:32},{wch:10},{wch:11},{wch:22},{wch:20},
-                     {wch:30},{wch:24},{wch:22},{wch:22},{wch:12},{wch:9},{wch:24},{wch:20},{wch:20},{wch:9}];
+                     {wch:30},{wch:24},{wch:22},{wch:22},{wch:12},{wch:9},{wch:24},{wch:20},{wch:20},{wch:9},{wch:8},{wch:10}];
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([headers, ...requests.map(buildRow)]);
