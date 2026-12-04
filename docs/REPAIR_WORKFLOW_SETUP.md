@@ -59,6 +59,13 @@ Owner, priority and due date also stay in sync both ways. A task change that wou
 
 Use **Copy office link** or **Copy vessel link** in the request's detail panel to paste them into emails. Dashboard alerts and the 🛠 REP chip on Fleet View tasks also open the request directly.
 
+**Initial troubleshooting.** The vessel request form has an optional *Initial Troubleshooting* section, so the office can see what was already tried before the request reaches them:
+- equipment status now (Operational / Working with limitations / Out of service), plus any backup or workaround in use
+- tick boxes for the usual checks for the selected department, and an "Other checks" field
+- the alarm or error code shown, any spares on board (with part numbers), and free-text findings
+
+The office sees this in the request details, on the printed service ticket and in the Excel report. Open requests that are *Out of service* or *Limited* are flagged on their row. To change the tick-box lists, edit `TROUBLESHOOT_CHECKS` in `repair-workflow.js`.
+
 **Photos.** Vessels can attach up to 3 photos when submitting a request and up to 3 "after" photos when reporting completion. The office can add photos to any request (📷 Add photos in the detail panel). A request holds at most 9.
 - **Shrunk before upload:** every photo is resized in the browser to a full-size copy of about 1280px (roughly 150–250 KB) and a thumbnail of about 240px (10–20 KB). An 8 MB phone photo becomes about 0.25 MB.
 - **Stored separately:** photos go in the Realtime Database under `repair_photos/` and `repair_thumbs/`, not in the repair record, and load only when someone opens a request. Cloud Storage would need the paid Blaze plan, so this keeps everything on the free Spark plan (1 GB stored, 10 GB/month downloaded).

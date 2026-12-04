@@ -3759,6 +3759,9 @@ function renderRepairTable() {
       : noteCount ? `<span class="note-count" title="${noteCount} message(s)">💬 ${noteCount}</span>` : '';
     const photoN = RepairPhotos.count(r.photos);
     const photoChip = photoN ? `<span class="note-count" title="${photoN} photo(s)">📷 ${photoN}</span>` : '';
+    const eq = r.troubleshooting && r.troubleshooting.status;
+    const eqChip = eq && eq !== 'operational' && RW.isOpen(st)
+      ? `<span class="eq-chip eq-${eq}" title="${escHtml(RW.EQUIP_STATUS[eq].label)}${r.troubleshooting.workaround ? ' — workaround: ' + escHtml(r.troubleshooting.workaround) : ''}">${RW.EQUIP_STATUS[eq].icon} ${escHtml(RW.EQUIP_STATUS[eq].short)}</span>` : '';
     const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
     const risk = r.safetyRisk ? '<span class="risk-flag">⚠ RISK</span>' : '<span style="color:var(--text-dim);font-size:12px;">—</span>';
     const owner = assigneeName(r);
@@ -3794,7 +3797,7 @@ function renderRepairTable() {
       <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;"><span class="tracking-badge">${escHtml(tid)}</span></td>
       <td style="font-weight:600;color:var(--teal);">${escHtml(r.vessel||'—')}</td>
       <td style="font-size:12px;color:var(--text-sec);">${escHtml(r.department||'—')}</td>
-      <td style="font-weight:500;">${escHtml(r.item||'—')} ${noteBadge}${photoChip}</td>
+      <td style="font-weight:500;">${escHtml(r.item||'—')} ${eqChip}${noteBadge}${photoChip}</td>
       <td>${PRI_MAP[r.priority]||escHtml(r.priority||'—')}</td>
       <td>${risk}</td>
       <td style="font-size:12px;">${escHtml(r.officer||'—')}</td>
@@ -3811,6 +3814,7 @@ function renderRepairTable() {
           ${detail('Department', escHtml(r.department||'—'))}
           ${detail('Item / Equipment', escHtml(r.item||'—'))}
           ${detail('Full Description', `<span style="line-height:1.6;white-space:pre-wrap;">${escHtml(r.description||'—')}</span>`, true)}
+          ${r.troubleshooting ? detail('Initial Troubleshooting (from vessel)', renderTroubleshootingHtml(r), true) : ''}
           ${detail('Priority', PRI_MAP[r.priority]||escHtml(r.priority||'—'))}
           ${detail('Safety / Op Risk', r.safetyRisk?'<span style="color:var(--red);font-weight:700;">⚠️ YES — Escalated</span>':'No')}
           ${detail('Submitted By', escHtml(r.officer||'—'))}
@@ -4264,6 +4268,19 @@ function linkedRepairChip(t) {
 const PHOTO_FREE_TIER_MB = 1024;   // Realtime Database free storage (shared with all tracker data)
 let _officePicker = null, _photoModalRepairId = null;
 
+function renderTroubleshootingHtml(r) {
+  const t = r.troubleshooting || {};
+  const rows = [];
+  if (t.status) rows.push(`<div><span class="eq-chip eq-${escHtml(t.status)}">${RW.EQUIP_STATUS[t.status].icon} ${escHtml(RW.EQUIP_STATUS[t.status].label)}</span>${t.workaround ? ' <span style="font-size:12px;color:var(--text-sec);">— Workaround: ' + escHtml(t.workaround) + '</span>' : ''}</div>`);
+  const checks = (t.checks || []).map(k => RW.checkLabel(r.department, k));
+  if (t.checksOther) checks.push(t.checksOther);
+  if (checks.length) rows.push('<div class="ts-checked">' + checks.map(c => '<span>✓ ' + escHtml(c) + '</span>').join('') + '</div>');
+  if (t.alarmCode) rows.push('<div><b>Alarm / error code:</b> <code>' + escHtml(t.alarmCode) + '</code></div>');
+  if (t.findings) rows.push('<div style="white-space:pre-wrap;line-height:1.55;"><b>Findings:</b> ' + escHtml(t.findings) + '</div>');
+  if (t.spares) rows.push('<div><b>Spares on board:</b> ' + escHtml(RW.SPARES[t.spares] || t.spares) + (t.spareParts ? ' — ' + escHtml(t.spareParts) : '') + '</div>');
+  return '<div class="ts-block">' + rows.join('') + '</div>';
+}
+
 function renderRepairPhotosInto(id) {
   const el = document.getElementById('rphotos-' + id);
   const r = getRepair(id);
@@ -4407,7 +4424,8 @@ function generateRepairReport() {
     'Tracking #', 'Vessel', 'Department', 'Item / Equipment',
     'Priority', 'Safety Risk', 'Submitted By', 'Date Submitted',
     'Status', 'Hold Category', 'Assigned Owner', 'Owner Type', 'Due Date', 'Overdue',
-    'Linked Task ID', 'Completed At', 'Closed At', 'Archived', 'Photos', 'Messages'
+    'Linked Task ID', 'Completed At', 'Closed At', 'Archived', 'Photos', 'Messages',
+    'Equipment Status', 'Workaround', 'Checks Done', 'Alarm / Error Code', 'Findings', 'Spares On Board'
   ];
   const priLabel = { critical:'Critical', high:'High', medium:'Medium', low:'Low' };
   const fmt = ts => ts ? new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
@@ -4422,11 +4440,17 @@ function generateRepairReport() {
       assigneeName(r)||'—', (r.assignee && RW.ASSIGNEE_TYPES[r.assignee.type]) || '—',
       r.dueDate || '—', isRepairOverdue(r) ? 'YES' : '',
       r.convertedTaskId||'—', fmt(r.completedAt), fmt(r.closedAt), r.archived ? 'Yes' : '',
-      RepairPhotos.count(r.photos), RW.listNotes(r.notes).length
+      RepairPhotos.count(r.photos), RW.listNotes(r.notes).length,
+      ...(t => [
+        t.status ? RW.EQUIP_STATUS[t.status].label : '', t.workaround || '',
+        (t.checks || []).map(k => RW.checkLabel(r.department, k)).concat(t.checksOther ? [t.checksOther] : []).join('; '),
+        t.alarmCode || '', t.findings || '',
+        t.spares ? (RW.SPARES[t.spares] || t.spares) + (t.spareParts ? ' — ' + t.spareParts : '') : ''
+      ])(r.troubleshooting || {})
     ];
   };
   const colWidths = [{wch:16},{wch:20},{wch:14},{wch:32},{wch:10},{wch:11},{wch:22},{wch:20},
-                     {wch:30},{wch:24},{wch:22},{wch:22},{wch:12},{wch:9},{wch:24},{wch:20},{wch:20},{wch:9},{wch:8},{wch:10}];
+                     {wch:30},{wch:24},{wch:22},{wch:22},{wch:12},{wch:9},{wch:24},{wch:20},{wch:20},{wch:9},{wch:8},{wch:10},{wch:26},{wch:28},{wch:50},{wch:20},{wch:50},{wch:30}];
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([headers, ...requests.map(buildRow)]);
@@ -4536,6 +4560,9 @@ function openServiceTicketDialog(repairId) {
   document.getElementById('st-dateSubmitted').textContent = fmtDateTime(req.submittedAt);
   document.getElementById('st-dateClose').textContent = fmtDateTime(Date.now());
   document.getElementById('st-description').textContent = req.description || '—';
+  const tsLines = RW.troubleshootingLines(req.troubleshooting, req.department);
+  const tsWrap = document.getElementById('st-troubleshootWrap');
+  if (tsWrap) { tsWrap.style.display = tsLines.length ? '' : 'none'; document.getElementById('st-troubleshoot').textContent = tsLines.join('\n'); }
   document.getElementById('st-assignee').textContent = assigneeName(req) || req.officer || '—';
 
   // Pre-fill "Work Carried Out" with the progress log + the completion report
@@ -4652,6 +4679,13 @@ function printRepairTicket(repairId) {
         <div style="font-size:13px;line-height:1.6;white-space:pre-wrap;">${escHtml(req.description||'—')}</div>
       </td>
     </tr>
+    ${RW.troubleshootingLines(req.troubleshooting, req.department).length ? `<tr><td colspan="3" style="height:8px;"></td></tr>
+    <tr>
+      <td colspan="3" style="padding:9px 10px;background:#f7f8fa;border:1px solid #dde3ec;border-radius:4px;vertical-align:top;">
+        <div style="font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#9ca3af;margin-bottom:4px;">Initial Troubleshooting (Vessel)</div>
+        <div style="font-size:12.5px;line-height:1.6;white-space:pre-wrap;">${escHtml(RW.troubleshootingLines(req.troubleshooting, req.department).join('\n'))}</div>
+      </td>
+    </tr>` : ''}
   </table>
 
   <!-- Work Carried Out -->

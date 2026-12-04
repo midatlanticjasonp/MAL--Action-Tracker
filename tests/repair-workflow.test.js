@@ -95,3 +95,17 @@ test('describeHistory is readable', () => {
   const s = RW.describeHistory({ type: 'status', from: 'approved', to: 'hold', holdCategory: 'parts', reason: 'Backorder' });
   assert.match(s, /Approved → On Hold \(Awaiting parts\).*Reason: Backorder/);
 });
+
+test('troubleshooting: empty form stores nothing; spare parts only kept when spares = yes', () => {
+  assert.strictEqual(RW.cleanTroubleshooting({ status: '', checks: [], findings: '  ' }), null);
+  const t = RW.cleanTroubleshooting({ status: 'down', checks: ['power'], spares: 'no', spareParts: 'x', findings: ' trips ' });
+  assert.deepStrictEqual(t, { status: 'down', checks: ['power'], spares: 'no', findings: 'trips' });
+});
+
+test('troubleshooting: department checklists and readable lines', () => {
+  assert.ok(RW.checksFor('Engine').restart);
+  assert.ok(RW.checksFor('Unknown dept').visual, 'falls back to a general list');
+  const lines = RW.troubleshootingLines({ status: 'limited', workaround: 'No.2 pump', checks: ['breakers'], alarmCode: 'E-104', spares: 'yes', spareParts: 'Seal kit' }, 'Electrical');
+  assert.deepStrictEqual(lines, ['Equipment status: Operational with limitations', 'Backup / workaround: No.2 pump',
+    'Checks done: Breakers / fuses checked', 'Alarm / error code: E-104', 'Spares on board: Yes — on board — Seal kit']);
+});
