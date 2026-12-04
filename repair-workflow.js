@@ -157,6 +157,92 @@
       .sort((a, b) => (a.ts || 0) - (b.ts || 0));
   }
 
+  // ── Initial troubleshooting (filled in by the vessel when submitting) ──
+  // fleet_repairs/{id}/troubleshooting = { status, workaround, checks:[keys],
+  //   checksOther, findings, alarmCode, spares, spareParts }   — all optional
+  const EQUIP_STATUS = {
+    operational: { label: 'Operational',                    short: 'Operational', icon: '✅' },
+    limited:     { label: 'Operational with limitations',   short: 'Limited',     icon: '⚠️' },
+    down:        { label: 'Out of service',                 short: 'Out of service', icon: '⛔' }
+  };
+  const SPARES = { yes: 'Yes — on board', no: 'No', unknown: 'Not sure' };
+  // Edit these lists to suit your fleet. Keys are stored; labels are shown.
+  const TROUBLESHOOT_CHECKS = {
+    Engine: {
+      power: 'Power supply / breakers checked', levels: 'Fluid levels checked (oil, coolant, fuel)',
+      leaks: 'Inspected for leaks', temps: 'Temperatures / pressures checked against normal',
+      filters: 'Filters / strainers checked', alarms: 'Alarm panel / error codes checked',
+      restart: 'Restart attempted', manual: 'Manual / troubleshooting guide consulted'
+    },
+    Electrical: {
+      breakers: 'Breakers / fuses checked', voltage: 'Supply voltage measured',
+      connections: 'Connections / terminals inspected', insulation: 'Insulation / earth fault test done',
+      reset: 'Reset / restart attempted', drawings: 'Wiring diagram consulted'
+    },
+    Deck: {
+      visual: 'Visual inspection done', hydraulics: 'Hydraulic oil level / pressure checked',
+      lube: 'Lubrication checked', power: 'Power / controls checked',
+      wear: 'Wear / corrosion assessed', manual: 'Manual consulted'
+    },
+    Safety: {
+      visual: 'Visual inspection done', test: 'Function test carried out',
+      service: 'Service / expiry dates checked', spare: 'Spare / replacement unit available checked',
+      log: 'Recorded in safety log'
+    },
+    Navigation: {
+      power: 'Power / breakers checked', connections: 'Antenna / cable connections checked',
+      reboot: 'Unit rebooted', settings: 'Settings / configuration checked',
+      alarms: 'Error messages noted', backup: 'Backup equipment confirmed working'
+    },
+    Accommodation: {
+      power: 'Power / breakers checked', water: 'Water supply / drainage checked',
+      visual: 'Visual inspection done', reset: 'Reset attempted'
+    },
+    Cargo: {
+      visual: 'Visual inspection done', hydraulics: 'Hydraulics checked', power: 'Power / controls checked',
+      sensors: 'Sensors / gauges checked', manual: 'Manual consulted'
+    },
+    Hull: {
+      visual: 'Visual inspection done', measure: 'Extent measured / photographed',
+      ingress: 'Checked for water ingress', coating: 'Coating / corrosion assessed'
+    },
+    _default: {
+      visual: 'Visual inspection done', power: 'Power / supply checked',
+      reset: 'Reset / restart attempted', manual: 'Manual consulted'
+    }
+  };
+  function checksFor(department) { return TROUBLESHOOT_CHECKS[department] || TROUBLESHOOT_CHECKS._default; }
+  function checkLabel(department, key) {
+    return checksFor(department)[key] || TROUBLESHOOT_CHECKS._default[key] ||
+      Object.keys(TROUBLESHOOT_CHECKS).map(d => TROUBLESHOOT_CHECKS[d][key]).find(Boolean) || key;
+  }
+  // Removes empty fields; returns null when nothing was filled in.
+  function cleanTroubleshooting(t) {
+    if (!t) return null;
+    const out = {};
+    ['status', 'workaround', 'checksOther', 'findings', 'alarmCode', 'spares', 'spareParts'].forEach(k => {
+      const v = typeof t[k] === 'string' ? t[k].trim() : t[k];
+      if (v) out[k] = v;
+    });
+    if (t.checks && t.checks.length) out.checks = t.checks.slice();
+    if (out.spares !== 'yes') delete out.spareParts;
+    return Object.keys(out).length ? out : null;
+  }
+  // Plain-text lines for reports / tickets.
+  function troubleshootingLines(t, department) {
+    if (!t) return [];
+    const L = [];
+    if (t.status) L.push('Equipment status: ' + (EQUIP_STATUS[t.status] ? EQUIP_STATUS[t.status].label : t.status));
+    if (t.workaround) L.push('Backup / workaround: ' + t.workaround);
+    const checks = (t.checks || []).map(k => checkLabel(department, k));
+    if (t.checksOther) checks.push(t.checksOther);
+    if (checks.length) L.push('Checks done: ' + checks.join('; '));
+    if (t.alarmCode) L.push('Alarm / error code: ' + t.alarmCode);
+    if (t.findings) L.push('Findings: ' + t.findings);
+    if (t.spares) L.push('Spares on board: ' + (SPARES[t.spares] || t.spares) + (t.spareParts ? ' — ' + t.spareParts : ''));
+    return L;
+  }
+
   // Two-way messages between vessel and office: notes/{pushKey}
   //   { ts, from: 'office'|'vessel', author, uid?, text }   (append-only)
   const NOTE_MAX = 2000;
@@ -339,7 +425,8 @@
   const api = {
     STATUSES, STATUS_META, HOLD_CATEGORIES, ASSIGNEE_TYPES, TRANSITIONS, EDITABLE_FIELDS, FIELD_LABELS,
     normalizeStatus, isOpen, label, shortLabel, getTransition, canTransition, needsReason, allowedTargets,
-    taskStatusForRepair, repairStatusForTask, newTrackingId, listUpdates, listHistory, listNotes, buildNote, NOTE_MAX, sameValue, cleanObj,
+    taskStatusForRepair, repairStatusForTask, newTrackingId, listUpdates, listHistory, listNotes, buildNote, NOTE_MAX,
+    EQUIP_STATUS, SPARES, TROUBLESHOOT_CHECKS, checksFor, checkLabel, cleanTroubleshooting, troubleshootingLines, sameValue, cleanObj,
     historyEntry, buildTransition, buildEdit, describeHistory, fmtVal
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

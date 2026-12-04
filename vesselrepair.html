@@ -615,6 +615,25 @@
   }
   .close-report-btn:hover{background:var(--teal);color:white;}
 
+  /* ── INITIAL TROUBLESHOOTING ── */
+  .ts-status{display:flex;flex-wrap:wrap;gap:6px;}
+  .ts-chip{display:inline-flex;align-items:center;gap:6px;padding:7px 11px;border:1.5px solid var(--border);border-radius:20px;font-size:12.5px;cursor:pointer;background:white;user-select:none;text-transform:none;letter-spacing:0;font-weight:500;color:var(--text-pri,#1f2937);margin:0;}
+  .ts-chip:has(input:checked){border-color:var(--teal);background:rgba(0,168,150,.08);color:var(--teal);font-weight:600;}
+  .ts-chip input{accent-color:var(--teal);margin:0;}
+  .ts-checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 12px;}
+  .ts-check{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;padding:4px 0;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;margin:0;color:var(--text-pri,#1f2937);}
+  .ts-check input{accent-color:var(--teal);margin-top:2px;}
+  .ts-hint{font-size:12px;color:var(--text-dim);}
+  /* beat the form's ".form-group label" uppercase style */
+  .form-group label.ts-chip,.form-group label.ts-check{text-transform:none;letter-spacing:0;font-family:'DM Sans',sans-serif;}
+  .form-group label.ts-chip{font-size:12.5px;font-weight:500;}
+  .form-group label.ts-chip:has(input:checked){font-weight:600;}
+  .form-group label.ts-check{font-size:12.5px;font-weight:400;}
+  .eq-chip{display:inline-block;padding:2px 8px;border-radius:10px;font-size:10.5px;font-weight:700;}
+  .eq-chip.down{background:rgba(192,57,43,.1);color:#c0392b;}
+  .eq-chip.limited{background:rgba(217,119,6,.12);color:#b45309;}
+  .eq-chip.operational{background:rgba(22,163,74,.1);color:#15803d;}
+
   /* ── MESSAGES with the office ── */
   .request-card-footer{gap:8px;flex-wrap:wrap;}
   .request-card-footer{justify-content:flex-start !important;}
@@ -995,6 +1014,48 @@
           </div>
         </div>
       </label>
+    </div>
+
+    <!-- Section: Initial Troubleshooting -->
+    <div class="form-section">Initial Troubleshooting <span style="font-weight:400;text-transform:none;letter-spacing:0;">(optional — helps the office act faster)</span></div>
+    <div class="form-group">
+      <label>Equipment status now</label>
+      <div class="ts-status" id="tsStatus">
+        <label class="ts-chip"><input type="radio" name="tsStatus" value="operational"> ✅ Operational</label>
+        <label class="ts-chip"><input type="radio" name="tsStatus" value="limited"> ⚠️ Working with limitations</label>
+        <label class="ts-chip"><input type="radio" name="tsStatus" value="down"> ⛔ Out of service</label>
+      </div>
+    </div>
+    <div class="form-group" id="tsWorkaroundGroup" style="display:none;">
+      <label for="tsWorkaround">Backup / workaround in use</label>
+      <input type="text" class="form-control" id="tsWorkaround" placeholder="e.g. Running on No.2 pump; hand steering available — leave blank if none">
+    </div>
+    <div class="form-group">
+      <label>Checks already done</label>
+      <div class="ts-checks" id="tsChecks"><div class="ts-hint">Select a department above to see the usual checks.</div></div>
+      <input type="text" class="form-control" id="tsChecksOther" placeholder="Other checks done…" style="margin-top:6px;">
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="tsAlarm">Alarm / error code shown</label>
+        <input type="text" class="form-control" id="tsAlarm" placeholder="e.g. E-104 Low lube oil pressure">
+      </div>
+      <div class="form-group">
+        <label>Spares on board?</label>
+        <div class="ts-status">
+          <label class="ts-chip"><input type="radio" name="tsSpares" value="yes"> Yes</label>
+          <label class="ts-chip"><input type="radio" name="tsSpares" value="no"> No</label>
+          <label class="ts-chip"><input type="radio" name="tsSpares" value="unknown"> Not sure</label>
+        </div>
+      </div>
+    </div>
+    <div class="form-group" id="tsSparePartsGroup" style="display:none;">
+      <label for="tsSpareParts">Spare part numbers / description</label>
+      <input type="text" class="form-control" id="tsSpareParts" placeholder="e.g. Seal kit P/N 123-456 (2 on board)">
+    </div>
+    <div class="form-group">
+      <label for="tsFindings">Findings / what was tried</label>
+      <textarea class="form-control" id="tsFindings" rows="3" placeholder="e.g. Breaker reset twice — trips again after ~5 min under load. Motor hot to touch. No unusual noise."></textarea>
     </div>
 
     <!-- Section: Photos -->
@@ -1413,6 +1474,47 @@ function saveUpdates(label, updates) {
 }
 
 // ══════════════════════════════════════════════════════
+//  INITIAL TROUBLESHOOTING (all optional)
+// ══════════════════════════════════════════════════════
+function renderTroubleshootChecks() {
+  const dept = document.getElementById('rfDept').value;
+  const box = document.getElementById('tsChecks');
+  const checked = new Set(Array.from(box.querySelectorAll('input:checked')).map(i => i.value));
+  if (!dept) { box.innerHTML = '<div class="ts-hint">Select a department above to see the usual checks.</div>'; return; }
+  const list = RW.checksFor(dept);
+  box.innerHTML = Object.keys(list).map(k =>
+    `<label class="ts-check"><input type="checkbox" value="${escHtml(k)}"${checked.has(k) ? ' checked' : ''}> ${escHtml(list[k])}</label>`).join('');
+}
+function updateTroubleshootVisibility() {
+  const st = (document.querySelector('input[name="tsStatus"]:checked') || {}).value;
+  document.getElementById('tsWorkaroundGroup').style.display = (st === 'limited' || st === 'down') ? '' : 'none';
+  const sp = (document.querySelector('input[name="tsSpares"]:checked') || {}).value;
+  document.getElementById('tsSparePartsGroup').style.display = sp === 'yes' ? '' : 'none';
+}
+function collectTroubleshooting() {
+  const st = (document.querySelector('input[name="tsStatus"]:checked') || {}).value || '';
+  return RW.cleanTroubleshooting({
+    status: st,
+    workaround: (st === 'limited' || st === 'down') ? document.getElementById('tsWorkaround').value : '',
+    checks: Array.from(document.querySelectorAll('#tsChecks input:checked')).map(i => i.value),
+    checksOther: document.getElementById('tsChecksOther').value,
+    alarmCode: document.getElementById('tsAlarm').value,
+    spares: (document.querySelector('input[name="tsSpares"]:checked') || {}).value || '',
+    spareParts: document.getElementById('tsSpareParts').value,
+    findings: document.getElementById('tsFindings').value
+  });
+}
+function resetTroubleshooting() {
+  document.querySelectorAll('input[name="tsStatus"], input[name="tsSpares"]').forEach(i => { i.checked = false; });
+  ['tsWorkaround', 'tsChecksOther', 'tsAlarm', 'tsSpareParts', 'tsFindings'].forEach(id => { document.getElementById(id).value = ''; });
+  document.querySelectorAll('#tsChecks input').forEach(i => { i.checked = false; });
+  renderTroubleshootChecks();
+  updateTroubleshootVisibility();
+}
+document.getElementById('rfDept').addEventListener('change', renderTroubleshootChecks);
+document.querySelectorAll('input[name="tsStatus"], input[name="tsSpares"]').forEach(i => i.addEventListener('change', updateTroubleshootVisibility));
+
+// ══════════════════════════════════════════════════════
 //  SUBMIT
 // ══════════════════════════════════════════════════════
 function buildCreateUpdates(record, officer) {
@@ -1459,6 +1561,8 @@ function submitRepairRequest() {
     status:          'pending',
     submittedAt:     now
   };
+  const ts = collectTroubleshooting();
+  if (ts) record.troubleshooting = ts;
 
   const btn = document.getElementById('submitBtn');
   btn.disabled = true;
@@ -1525,6 +1629,10 @@ function populateReceipt(record) {
     ['Description',     escHtml(record.description)],
     ['Priority',        `<span class="priority-badge ${priorityColors[record.priority]}">${priorityLabels[record.priority]}</span>`],
     ['Safety / Op. Risk', record.safetyRisk ? '⚠️ Yes — escalated to Fleet Manager' : 'No'],
+    ...RW.troubleshootingLines(record.troubleshooting, record.department).map(line => {
+      const i = line.indexOf(': ');
+      return [escHtml(line.slice(0, i)), escHtml(line.slice(i + 2))];
+    }),
     ['Submitting Officer', escHtml(record.officer)],
     ['Status',          'Pending review'],
     ['Submitted At',    tsStr],
@@ -1564,6 +1672,7 @@ function resetForm() {
 
   document.getElementById('successState').classList.remove('visible');
   if (submitPicker) submitPicker.clear();
+  resetTroubleshooting();
   document.getElementById('formBody').style.display   = '';
   document.getElementById('formFooter').style.display = '';
 }
@@ -1745,6 +1854,8 @@ function renderRequestList(records, mode) {
           <span class="status-badge st-${st}">${escHtml(RW.shortLabel(st))}</span>
         </div>
       </div>
+      ${r.troubleshooting && r.troubleshooting.status && r.troubleshooting.status !== 'operational' && RW.isOpen(st)
+        ? `<div class="request-card-owner"><span class="eq-chip ${escHtml(r.troubleshooting.status)}">${RW.EQUIP_STATUS[r.troubleshooting.status].icon} ${escHtml(RW.EQUIP_STATUS[r.troubleshooting.status].label)}</span>${r.troubleshooting.workaround ? ' · Workaround: ' + escHtml(r.troubleshooting.workaround) : ''}</div>` : ''}
       ${owner || r.dueDate ? `<div class="request-card-owner">${owner ? '👤 ' + escHtml(owner) : ''}${owner && r.dueDate ? ' · ' : ''}${r.dueDate ? '📅 Due ' + escHtml(r.dueDate) : ''}</div>` : ''}
       ${cardNote(r, st)}
       <div class="request-card-desc">${escHtml(r.description || '')}</div>

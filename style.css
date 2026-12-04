@@ -1074,3 +1074,14 @@
 .ps-fill{height:100%;background:var(--teal);}
 .ps-fill.ps-warn{background:var(--amber);}
 .ps-note{font-size:12px;color:var(--text-sec);line-height:1.5;}
+
+/* ══ Initial troubleshooting ══ */
+.eq-chip{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:10px;font-size:10.5px;font-weight:700;vertical-align:middle;white-space:nowrap;}
+.eq-chip.eq-down{background:rgba(220,38,38,.1);color:var(--red);}
+.eq-chip.eq-limited{background:rgba(217,119,6,.12);color:#b45309;}
+.eq-chip.eq-operational{background:rgba(22,163,74,.1);color:#15803d;}
+.ts-block{display:flex;flex-direction:column;gap:6px;font-size:13px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;}
+.ts-block .eq-chip{margin-left:0;}
+.ts-checked{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-sec);}
+.ts-checked span{white-space:nowrap;}
+.ts-block code{font-family:var(--font-mono,'DM Mono',monospace);background:white;border:1px solid var(--border);border-radius:4px;padding:0 5px;}

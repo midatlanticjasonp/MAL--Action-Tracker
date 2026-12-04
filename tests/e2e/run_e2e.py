@@ -312,6 +312,16 @@ with sync_playwright() as p:
     def fill_form(item):
         vp.select_option('#rfDept', 'Engine'); vp.fill('#rfItem', item); vp.fill('#rfDesc', 'Test description'); vp.fill('#rfOfficer', '3/E Kim')
     fill_form('Bilge alarm sensor')
+    check('vessel: Engine checklist shown for Engine dept', 'Restart attempted' in vp.inner_text('#tsChecks'))
+    vp.check("input[name=tsStatus][value=down]")
+    check('vessel: workaround field appears for Out of service', vp.is_visible('#tsWorkaround'))
+    vp.fill('#tsWorkaround', 'Bilge levels checked manually every 2h')
+    vp.check("#tsChecks input[value=power]"); vp.check("#tsChecks input[value=restart]")
+    vp.fill('#tsChecksOther', 'Float switch cleaned')
+    vp.fill('#tsAlarm', 'BA-02 sensor fault'); vp.check("input[name=tsSpares][value=yes]")
+    check('vessel: spare parts field appears for Yes', vp.is_visible('#tsSpareParts'))
+    vp.fill('#tsSpareParts', 'Float switch P/N FS-200 x1'); vp.fill('#tsFindings', 'Alarm stays on with dry bilge. Cleaned float, no change.')
+    vp.screenshot(path=OUT + '/11_vessel_troubleshooting.png', full_page=True)
     vp.set_input_files('#rfPhotos input[type=file]', [os.path.join(FIX, 'defect-1.jpg'), os.path.join(FIX, 'defect-2.png')])
     vp.wait_for_timeout(1500)
     check('vessel: 2 photo previews on the form', vp.locator('#rfPhotos .rp-preview img').count() == 2)
@@ -319,6 +329,11 @@ with sync_playwright() as p:
     recs = [r for r in (vdb('fleet_repairs') or {}).values() if r.get('item') == 'Bilge alarm sensor']
     check('vessel: request created with tracking ID + create history', recs and recs[0]['trackingId'].startswith('REP-') and any(h['type'] == 'create' for h in recs[0]['history'].values()))
     check('vessel: receipt shows tracking ID', recs and recs[0]['trackingId'] in vp.inner_text('#successRef'))
+    ts = (recs[0].get('troubleshooting') or {}) if recs else {}
+    check('vessel: troubleshooting saved with request', ts.get('status') == 'down' and ts.get('checks') == ['power', 'restart']
+          and ts.get('spareParts', '').startswith('Float') and ts.get('alarmCode') == 'BA-02 sensor fault' and 'cleaned float' in ts.get('findings', '').lower(), ts)
+    check('vessel: receipt lists troubleshooting', 'Out of service' in vp.inner_text('#receiptTable') and 'Restart attempted' in vp.inner_text('#receiptTable'))
+    bilge_tid = recs[0]['trackingId'] if recs else ''
     ph = (recs[0].get('photos') or {}) if recs else {}
     check('vessel: photos saved with the request (stage "before", no uid)', len(ph) == 2 and all(p['stage'] == 'before' and 'uid' not in p for p in ph.values()))
     sizes = [len(vdb('repair_photos/' + recs[0]['id'] + '/' + k) or '') for k in ph]
@@ -331,6 +346,9 @@ with sync_playwright() as p:
     queued = vp.evaluate("JSON.parse(localStorage.getItem('vt_repair_queue_v2')||'[]').length")
     check('vessel: offline submission queued on device', queued == 1 and not any(r.get('item') == 'Offline item' for r in (vdb('fleet_repairs') or {}).values()))
     vp.evaluate("window.__fake.setOnline(true)"); vp.wait_for_timeout(700)
+    offline_rec = [r for r in (vdb('fleet_repairs') or {}).values() if r.get('item') == 'Offline item']
+    check('vessel: blank troubleshooting section stores nothing', offline_rec and 'troubleshooting' not in offline_rec[0])
+    check('vessel: form reset clears troubleshooting', vp.evaluate("document.querySelectorAll('input[name=tsStatus]:checked').length") == 0)
     check('vessel: queue flushed on reconnect', any(r.get('item') == 'Offline item' for r in (vdb('fleet_repairs') or {}).values())
           and vp.evaluate("JSON.parse(localStorage.getItem('vt_repair_queue_v2')||'[]').length") == 0)
 
@@ -391,6 +409,12 @@ with sync_playwright() as p:
     check('suppliers: vessel account refused (office only)', sp.is_visible('#vtAuthOverlay') and 'office' in sp.inner_text('#vtAuthErr'))
     sp.fill('#vtAuthEmail', 'jason@mal.test'); sp.fill('#vtAuthPass', 'office-pass'); sp.click('#vtAuthBtn'); sp.wait_for_timeout(600)
     check('suppliers: sign-in gate then loads for office user', gate and not sp.is_visible('#vtAuthOverlay') and 'Live' in sp.inner_text('#connLabel') and not sp_err, sp_err)
+    page.evaluate(f"openRepairByRef('{bilge_tid}')"); page.wait_for_timeout(400)
+    rid = page.evaluate(f"(state.repairRequests.find(r => r.trackingId === '{bilge_tid}')||{{}}).id")
+    blk = page.inner_text(f'#rdetail-{rid} .ts-block') if rid else ''
+    check('office: troubleshooting shown in request details', 'Out of service' in blk and 'Restart attempted' in blk and 'Float switch cleaned' in blk and 'BA-02' in blk, blk)
+    check('office: Out of service chip on row', 'Out of service' in page.inner_text(f'#rrow-{rid}'))
+    page.locator(f'#rdetail-{rid} .ts-block').screenshot(path=OUT + '/12_office_troubleshooting.png')
     check('no uncaught JS errors (office)', not office_errors, office_errors)
     check('no uncaught JS errors (vessel)', not vessel_errors, vessel_errors)
     browser.close()
