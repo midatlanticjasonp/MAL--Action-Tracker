@@ -1973,7 +1973,7 @@ document.addEventListener('keydown',e=>{
 // Full implementation follows after Certificate module below.
 
 let _knownRepairIds = new Set();
-let repairFilter = { status: 'open', priority: null };
+let repairFilter = { status: 'open', priority: null, search: '' };
 // Tracks which repair detail rows are expanded so re-renders (e.g. after adding
 // a status update) don't collapse the panel the user is actively working in.
 let _openRepairDetailIds = new Set();
@@ -3648,22 +3648,41 @@ function openRepairSubmitForm() {
 function closeRepairForm() {}
 
 // ── Filter state ──────────────────────────────────────
-function setRepairFilter(type, val, el) {
-  if (type === 'status') {
-    repairFilter.status = val;
-    document.querySelectorAll('#repairStatusPills .repair-pill').forEach(p => p.classList.remove('active','active-all'));
-    el.classList.add(val === 'all' ? 'active-all' : 'active');
-  } else if (type === 'priority') {
-    if (repairFilter.priority === val) {
-      repairFilter.priority = null;
-      el.classList.remove('active');
-    } else {
-      repairFilter.priority = val;
-      document.querySelectorAll('#repairPriorityPills .repair-pill').forEach(p => p.classList.remove('active'));
-      el.classList.add('active');
-    }
-  }
+function setRepairFilter(type, val) {
+  // Kept for older callers: setRepairFilter('status'|'priority', value)
+  if (type === 'status') setRepairStatusFilter(val);
+  else if (type === 'priority') setRepairPriorityFilter(repairFilter.priority === val ? '' : val);
+}
+function setRepairStatusFilter(val) {
+  repairFilter.status = val || 'open';
+  renderRepairFilterState();
+  renderRepairKpis();
   renderRepairTable();
+}
+function setRepairPriorityFilter(val) {
+  repairFilter.priority = val || null;
+  renderRepairFilterState();
+  renderRepairTable();
+}
+let _repairSearchTimer = null;
+function onRepairSearch(val) {
+  clearTimeout(_repairSearchTimer);
+  _repairSearchTimer = setTimeout(() => { repairFilter.search = (val || '').trim().toLowerCase(); renderRepairFilterState(); renderRepairTable(); }, 150);
+}
+function clearRepairFilters() {
+  repairFilter.status = 'open'; repairFilter.priority = null; repairFilter.search = '';
+  const s = document.getElementById('repairSearch'); if (s) s.value = '';
+  const v = document.getElementById('repairVesselFilter'); if (v) v.value = 'all';
+  renderRepairFilterState(); renderRepairKpis(); renderRepairTable();
+}
+// Keep the dropdowns, "Clear filters" link and summary chips in step with repairFilter.
+function renderRepairFilterState() {
+  const sf = document.getElementById('repairStatusFilter'); if (sf) sf.value = repairFilter.status;
+  const pf = document.getElementById('repairPriorityFilter'); if (pf) pf.value = repairFilter.priority || '';
+  const vf = document.getElementById('repairVesselFilter');
+  const filtered = repairFilter.status !== 'open' || repairFilter.priority || repairFilter.search || (vf && vf.value !== 'all');
+  const clr = document.getElementById('repairClearFilters'); if (clr) clr.style.display = filtered ? '' : 'none';
+  document.querySelectorAll('#repairKpiStrip .rq-chip').forEach(c => c.classList.toggle('active', c.dataset.filter === repairFilter.status));
 }
 
 // ── Main render ───────────────────────────────────────
@@ -3671,35 +3690,49 @@ function renderRepairView() {
   if (!state.repairRequests) state.repairRequests = [];
   renderRepairKpis();
   populateRepairVesselFilter();
+  renderRepairFilterState();
   renderRepairTable();
   updateRepairBadge();
 }
 
+// Which requests match a filter key (shared by the summary chips, dropdown and table).
+function repairMatchesFilter(r, f) {
+  const st = repairStatus(r);
+  if (f === 'archived') return !!r.archived;
+  if (r.archived) return false;
+  switch (f) {
+    case 'all':       return true;
+    case 'open':      return RW.isOpen(st);
+    case 'active':    return st === 'approved' || st === 'in_progress';
+    case 'overdue':   return isRepairOverdue(r);
+    case 'unread':    return unreadVesselNotes(r) > 0;
+    case 'critical':  return RW.isOpen(st) && st !== 'completed' && r.priority === 'critical';
+    case 'down':      return RW.isOpen(st) && st !== 'completed' && !!(r.troubleshooting && r.troubleshooting.status === 'down');
+    case 'notask':    return repairNeedsTask(r);
+    default:          return st === f;
+  }
+}
+
+// One line of clickable counts; zero counts are hidden.
 function renderRepairKpis() {
-  const all = (state.repairRequests || []).filter(r => !r.archived);
-  const st = r => repairStatus(r);
-  const pending  = all.filter(r => st(r) === 'pending').length;
-  const critical = all.filter(r => r.priority === 'critical' && st(r) === 'pending').length;
-  const safety   = all.filter(r => r.safetyRisk && RW.isOpen(st(r))).length;
-  const active   = all.filter(r => st(r) === 'approved' || st(r) === 'in_progress').length;
-  const hold     = all.filter(r => st(r) === 'hold').length;
-  const verify   = all.filter(r => st(r) === 'completed').length;
-  const overdue  = all.filter(isRepairOverdue).length;
-  const unread   = (state.repairRequests || []).filter(r => unreadVesselNotes(r) > 0).length;
-  const card = (cls, val, lbl, icon) => `
-    <div class="repair-kpi ${cls}">
-      <div class="repair-kpi-icon"><svg viewBox="0 0 24 24"><path d="${icon}"/></svg></div>
-      <div class="repair-kpi-body"><div class="repair-kpi-val">${val}</div><div class="repair-kpi-lbl">${lbl}</div></div>
-    </div>`;
-  document.getElementById('repairKpiStrip').innerHTML =
-    card('rkpi-red', critical, 'Critical Pending', 'M12 2L1 21h22L12 2zm0 3.5L20.5 19h-17L12 5.5zm-1 5.5v4h2v-4h-2zm0 6v2h2v-2h-2z') +
-    card('rkpi-amber', pending, 'Awaiting Review', 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z') +
-    card('rkpi-red', safety, 'Safety / Op Risk (open)', 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z') +
-    card('rkpi-teal', active, 'Approved / In Progress', 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z') +
-    card('rkpi-gray', hold, 'On Hold', 'M6 19h4V5H6v14zm8-14v14h4V5h-4z') +
-    card('rkpi-teal', verify, 'Awaiting Verification', 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z') +
-    card('rkpi-red', overdue, 'Overdue', 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z') +
-    card('rkpi-teal', unread, 'Unread Vessel Messages', 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z');
+  const el = document.getElementById('repairKpiStrip'); if (!el) return;
+  const all = state.repairRequests || [];
+  const n = f => all.filter(r => repairMatchesFilter(r, f)).length;
+  const chips = [
+    { f: 'pending',   label: 'Needs review',          tone: 'amber' },
+    { f: 'active',    label: 'Approved / in progress', tone: 'teal' },
+    { f: 'hold',      label: 'On hold',               tone: 'gray' },
+    { f: 'completed', label: 'Awaiting verification', tone: 'purple' },
+    { f: 'critical',  label: '⚑ Critical',            tone: 'red' },
+    { f: 'down',      label: '⛔ Out of service',      tone: 'red' },
+    { f: 'overdue',   label: '⚠ Overdue',             tone: 'red' },
+    { f: 'unread',    label: '💬 Unread messages',     tone: 'teal' },
+    { f: 'notask',    label: '📋 Not in Fleet View',   tone: 'gray' }
+  ].map(c => Object.assign(c, { count: n(c.f) })).filter(c => c.count);
+  el.innerHTML = chips.length
+    ? chips.map(c => `<button class="rq-chip rq-${c.tone}${repairFilter.status === c.f ? ' active' : ''}" data-filter="${c.f}"
+          onclick="setRepairStatusFilter(repairFilter.status === '${c.f}' ? 'open' : '${c.f}')"><b>${c.count}</b> ${c.label}</button>`).join('')
+    : '<span class="rq-allclear">✓ Nothing waiting on the office right now.</span>';
 }
 
 function populateRepairVesselFilter() {
@@ -3707,8 +3740,32 @@ function populateRepairVesselFilter() {
   if (!sel) return;
   const currentVal = sel.value;
   const vessels = [...new Set((state.repairRequests||[]).map(r=>r.vessel).filter(Boolean))].sort();
-  sel.innerHTML = '<option value="all">All Vessels</option>' +
+  sel.innerHTML = '<option value="all">All vessels</option>' +
     vessels.map(v => `<option value="${escHtml(v)}"${v===currentVal?' selected':''}>${escHtml(v)}</option>`).join('');
+}
+
+// Most urgent first: critical / out of service / safety → overdue → needs review
+// → unread messages → awaiting verification → everything else; newest first within a group.
+function repairUrgency(r) {
+  const st = repairStatus(r);
+  if (!RW.isOpen(st)) return 9;
+  const working = st !== 'completed';
+  if (working && (r.priority === 'critical' || r.safetyRisk || (r.troubleshooting && r.troubleshooting.status === 'down'))) return 0;
+  if (isRepairOverdue(r)) return 1;
+  if (st === 'pending') return 2;
+  if (unreadVesselNotes(r)) return 3;
+  if (st === 'completed') return 4;
+  return 5;
+}
+
+function repairAge(ts) {
+  if (!ts) return '—';
+  const m = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (m < 60) return m <= 1 ? 'just now' : m + ' min ago';
+  const h = Math.round(m / 60); if (h < 24) return h + ' h ago';
+  const d = Math.round(h / 24); if (d < 60) return d + (d === 1 ? ' day ago' : ' days ago');
+  const mo = Math.round(d / 30); if (mo < 24) return mo + ' months ago';
+  return Math.round(mo / 12) + ' years ago';
 }
 
 const _ACTION_CLASS = { approved:'ract-approve', in_progress:'ract-start', completed:'ract-complete', closed:'ract-close', hold:'ract-hold', pending:'ract-hold', cancelled:'ract-delete' };
@@ -3719,23 +3776,32 @@ function renderRepairTable() {
   if (!tbody) return;
 
   const vesselFilter = document.getElementById('repairVesselFilter')?.value || 'all';
-  const f = repairFilter.status;
-  let rows = (state.repairRequests || []).filter(r => {
-    const st = repairStatus(r);
-    if (f === 'archived') { if (!r.archived) return false; }
-    else if (r.archived) return false;
-    else if (f === 'open') { if (!RW.isOpen(st)) return false; }
-    else if (f === 'overdue') { if (!isRepairOverdue(r)) return false; }
-    else if (f === 'unread') { if (!unreadVesselNotes(r)) return false; }
-    else if (f !== 'all' && st !== f) return false;
+  const q = repairFilter.search || '';
+  const rows = (state.repairRequests || []).filter(r => {
+    if (!repairMatchesFilter(r, repairFilter.status)) return false;
     if (repairFilter.priority && r.priority !== repairFilter.priority) return false;
     if (vesselFilter !== 'all' && r.vessel !== vesselFilter) return false;
+    if (q) {
+      const hay = [trackingIdOf(r), r.item, r.description, r.vessel, r.department, r.officer, assigneeName(r),
+                   r.assignee && r.assignee.company].join(' ').toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
     return true;
-  }).sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+  }).sort((a, b) => (repairUrgency(a) - repairUrgency(b)) || ((b.submittedAt || 0) - (a.submittedAt || 0)));
+
+  const countEl = document.getElementById('repairResultCount');
+  if (countEl) countEl.textContent = rows.length + (rows.length === 1 ? ' request' : ' requests');
 
   if (!rows.length) {
     tbody.innerHTML = '';
-    if (emptyEl) emptyEl.style.display = 'flex';
+    if (emptyEl) {
+      emptyEl.style.display = 'flex';
+      const none = !(state.repairRequests || []).length;
+      document.getElementById('repairEmptyTitle').textContent = none ? 'No repair requests yet' : 'Nothing matches';
+      document.getElementById('repairEmptyText').textContent = none
+        ? 'Requests submitted from the vessel portal appear here in real time.'
+        : 'No repair requests match these filters.';
+    }
     return;
   }
   if (emptyEl) emptyEl.style.display = 'none';
@@ -3753,74 +3819,65 @@ function renderRepairTable() {
   tbody.innerHTML = rows.map(r => {
     const st = repairStatus(r);
     const tid = trackingIdOf(r);
+    const open = _openRepairDetailIds.has(r.id);
     const unreadN = unreadVesselNotes(r);
     const noteCount = RW.listNotes(r.notes).length;
-    const noteBadge = unreadN ? `<span class="note-badge" id="rnb-${r.id}" title="${unreadN} new message(s) from the vessel">💬 ${unreadN} new</span>`
-      : noteCount ? `<span class="note-count" title="${noteCount} message(s)">💬 ${noteCount}</span>` : '';
     const photoN = RepairPhotos.count(r.photos);
-    const photoChip = photoN ? `<span class="note-count" title="${photoN} photo(s)">📷 ${photoN}</span>` : '';
     const eq = r.troubleshooting && r.troubleshooting.status;
-    const eqChip = eq && eq !== 'operational' && RW.isOpen(st)
-      ? `<span class="eq-chip eq-${eq}" title="${escHtml(RW.EQUIP_STATUS[eq].label)}${r.troubleshooting.workaround ? ' — workaround: ' + escHtml(r.troubleshooting.workaround) : ''}">${RW.EQUIP_STATUS[eq].icon} ${escHtml(RW.EQUIP_STATUS[eq].short)}</span>` : '';
-    const ts = r.submittedAt ? new Date(r.submittedAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}) : '—';
-    const risk = r.safetyRisk ? '<span class="risk-flag">⚠ RISK</span>' : '<span style="color:var(--text-dim);font-size:12px;">—</span>';
     const owner = assigneeName(r);
     const overdue = isRepairOverdue(r);
-    const ownerCell = `<div style="font-size:12px;font-weight:500;">${owner ? escHtml(owner) : '<span style="color:var(--text-dim);">Unassigned</span>'}</div>
-      <div class="rdue${overdue ? ' rdue-over' : ''}">${r.dueDate ? (overdue ? '⚠ ' : '') + 'Due ' + fmtDue(r.dueDate) : 'No due date'}</div>`;
+
+    const markers = [
+      eq && eq !== 'operational' && RW.isOpen(st)
+        ? `<span class="eq-chip eq-${eq}" title="${escHtml(RW.EQUIP_STATUS[eq].label)}${r.troubleshooting.workaround ? ' — workaround: ' + escHtml(r.troubleshooting.workaround) : ''}">${RW.EQUIP_STATUS[eq].icon} ${escHtml(RW.EQUIP_STATUS[eq].short)}</span>` : '',
+      unreadN ? `<span class="note-badge" id="rnb-${r.id}" title="${unreadN} new message(s) from the vessel">💬 ${unreadN} new</span>`
+        : noteCount ? `<span class="rq-mini" title="${noteCount} message(s)">💬 ${noteCount}</span>` : '',
+      photoN ? `<span class="rq-mini" title="${photoN} photo(s)">📷 ${photoN}</span>` : ''
+    ].join('');
+
+    const itemCell = `<div class="rq-item">${escHtml(r.item || '—')}</div>
+      <div class="rq-sub"><span class="rq-tid">${escHtml(tid)}</span>${r.department ? '<span class="rq-dept">· ' + escHtml(r.department) + '</span>' : ''}${markers}</div>`;
+    const priorityCell = (PRI_MAP[r.priority] || escHtml(r.priority || '—'))
+      + (r.safetyRisk ? ' <span class="rq-risk" title="Safety / operational risk">⚠</span>' : '');
+    const ownerCell = `<div class="rq-owner${owner ? '' : ' rq-dim'}">${owner ? escHtml(owner) : 'Unassigned'}</div>`
+      + (r.dueDate ? `<div class="rdue${overdue ? ' rdue-over' : ''}">${overdue ? '⚠ ' : ''}Due ${fmtDue(r.dueDate)}</div>` : '');
+    const ageCell = `<div title="Submitted ${escHtml(fmtDateTime(r.submittedAt))}${r.officer ? ' by ' + escHtml(r.officer) : ''}">${repairAge(r.submittedAt)}</div>
+      <div class="rq-sub">${escHtml(r.officer || '')}</div>`;
     const statusCell = `<span class="rstat rstat-${st}">${escHtml(RW.shortLabel(st))}</span>`
       + (st === 'hold' && r.holdCategory ? `<div class="rstat-sub">${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || r.holdCategory)}</div>` : '')
       + (st === 'completed' && r.completedFromVessel ? '<div class="rstat-sub">Reported by vessel</div>' : '');
 
-    const targets = RW.allowedTargets(st);
-    const primaryBtns = targets.filter(t => t.primary).map(t =>
-      `<button class="ract-btn ${_ACTION_CLASS[t.to] || ''}" onclick="event.stopPropagation();repairDoAction('${r.id}','${t.to}')">${RW.STATUS_META[t.to].icon} ${escHtml(t.label)}</button>`).join('');
-    const others = targets.filter(t => !t.primary);
-    const moreSel = others.length ? `<select class="ract-more" title="More status changes" onclick="event.stopPropagation()" onchange="event.stopPropagation();const v=this.value;this.value='';if(v)repairDoAction('${r.id}',v);">
-        <option value="">More…</option>${others.map(t => `<option value="${t.to}">${escHtml(t.label)}${t.reason ? ' ✎' : ''}</option>`).join('')}</select>` : '';
-    const taskBtn = repairNeedsTask(r)
-      ? `<button class="ract-btn ract-start" onclick="event.stopPropagation();repairCreateTask('${r.id}')" title="This request has no Fleet View task — create one for planning">📋 Add to Fleet View</button>` : '';
-    const editBtn = RW.isOpen(st)
-      ? `<button class="ract-btn ract-edit" onclick="event.stopPropagation();openRepairEditModal('${r.id}')" title="Edit details / reassign">✎ Edit / Reassign</button>` : '';
-    const archiveBtn = !RW.isOpen(st)
-      ? `<button class="ract-btn ract-archive" onclick="event.stopPropagation();repairSetArchived('${r.id}',${r.archived ? 'false' : 'true'})">${r.archived ? '↩ Unarchive' : '🗂 Archive'}</button>` : '';
-    const printBtn = `<button class="ract-btn ract-print" onclick="event.stopPropagation();printRepairTicket('${r.id}')" title="Print service ticket">🖨</button>`;
+    // One main action; everything else lives in the ⋯ menu.
+    const primary = RW.allowedTargets(st).find(t => t.primary);
+    const mainBtn = repairNeedsTask(r) && st !== 'completed'
+      ? `<button class="ract-btn ract-start" onclick="event.stopPropagation();repairCreateTask('${r.id}')" title="This request has no Fleet View task — create one for planning">📋 Add to Fleet View</button>`
+      : primary ? `<button class="ract-btn ${_ACTION_CLASS[primary.to] || ''}" onclick="event.stopPropagation();repairDoAction('${r.id}','${primary.to}')">${RW.STATUS_META[primary.to].icon} ${escHtml(primary.label)}</button>` : '';
+    const moreBtn = `<button class="rq-more" onclick="event.stopPropagation();openRepairRowMenu(this,'${r.id}')" title="More actions" aria-haspopup="menu">⋯</button>`;
 
     const linked = r.convertedTaskId ? findTaskById(r.convertedTaskId, r.convertedVesselId) : null;
     const a = r.assignee || {};
     const detail = (lbl, val, full) => `<div class="rdl-item"${full ? ' style="grid-column:1/-1;"' : ''}><div class="rdl-label">${lbl}</div><div class="rdl-val">${val}</div></div>`;
 
-    return `<tr id="rrow-${r.id}" class="${overdue ? 'repair-row-overdue' : ''}" style="cursor:pointer;" onclick="toggleRepairDetail('${r.id}')">
-      <td style="text-align:center;">
-        <button class="icon-btn" onclick="event.stopPropagation();toggleRepairDetail('${r.id}')" title="View details" style="font-size:10px;">▼</button>
-      </td>
-      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;"><span class="tracking-badge">${escHtml(tid)}</span></td>
-      <td style="font-weight:600;color:var(--teal);">${escHtml(r.vessel||'—')}</td>
-      <td style="font-size:12px;color:var(--text-sec);">${escHtml(r.department||'—')}</td>
-      <td style="font-weight:500;">${escHtml(r.item||'—')} ${eqChip}${noteBadge}${photoChip}</td>
-      <td>${PRI_MAP[r.priority]||escHtml(r.priority||'—')}</td>
-      <td>${risk}</td>
-      <td style="font-size:12px;">${escHtml(r.officer||'—')}</td>
-      <td style="font-family:var(--font-mono,'DM Mono',monospace);font-size:11px;color:var(--text-sec);">${ts}</td>
+    return `<tr id="rrow-${r.id}" class="rq-row${overdue ? ' repair-row-overdue' : ''}${open ? ' rq-open' : ''}" onclick="toggleRepairDetail('${r.id}')">
+      <td class="rq-caret">${open ? '▾' : '▸'}</td>
+      <td>${itemCell}</td>
+      <td class="rq-vessel">${escHtml(r.vessel || '—')}</td>
+      <td>${priorityCell}</td>
       <td>${ownerCell}</td>
+      <td class="rq-age">${ageCell}</td>
       <td>${statusCell}</td>
-      <td><div class="repair-actions">${primaryBtns}${taskBtn}${moreSel}${editBtn}${archiveBtn}${printBtn}</div></td>
+      <td><div class="rq-actions">${mainBtn}${moreBtn}</div></td>
     </tr>
-    <tr class="repair-detail-row" id="rdetail-${r.id}" style="display:${_openRepairDetailIds.has(r.id) ? 'table-row' : 'none'};">
-      <td colspan="12" class="repair-detail-cell">
+    <tr class="repair-detail-row" id="rdetail-${r.id}" style="display:${open ? 'table-row' : 'none'};">
+      <td colspan="8" class="repair-detail-cell">
         <div class="repair-detail-inner">
-          ${detail('Tracking #', `<span style="font-family:var(--font-mono,'DM Mono',monospace);font-weight:700;color:var(--teal);">${escHtml(tid)}</span>`)}
-          ${detail('Vessel', escHtml(r.vessel||'—'))}
-          ${detail('Department', escHtml(r.department||'—'))}
-          ${detail('Item / Equipment', escHtml(r.item||'—'))}
-          ${detail('Full Description', `<span style="line-height:1.6;white-space:pre-wrap;">${escHtml(r.description||'—')}</span>`, true)}
+          ${detail('Description', `<span style="line-height:1.6;white-space:pre-wrap;">${escHtml(r.description||'—')}</span>`, true)}
           ${r.troubleshooting ? detail('Initial Troubleshooting (from vessel)', renderTroubleshootingHtml(r), true) : ''}
-          ${detail('Priority', PRI_MAP[r.priority]||escHtml(r.priority||'—'))}
-          ${detail('Safety / Op Risk', r.safetyRisk?'<span style="color:var(--red);font-weight:700;">⚠️ YES — Escalated</span>':'No')}
-          ${detail('Submitted By', escHtml(r.officer||'—'))}
+          ${detail('Submitted', `${escHtml(r.officer||'—')}<div style="font-size:11px;color:var(--text-dim);">${fmtDateTime(r.submittedAt)} · ${escHtml(tid)}</div>`)}
           ${detail('Status', `${escHtml(RW.label(st))}${r.statusChangedBy ? `<div style="font-size:11px;color:var(--text-dim);">by ${escHtml(r.statusChangedBy)} · ${fmtDateTime(r.statusChangedAt)}</div>` : ''}`)}
           ${detail('Assigned To', owner ? `${escHtml(owner)}${a.company ? ' — ' + escHtml(a.company) : ''}<div style="font-size:11px;color:var(--text-dim);">${escHtml(RW.ASSIGNEE_TYPES[a.type] || '')}${a.email ? ' · ' + escHtml(a.email) : ''}</div>` : '<span style="color:var(--text-dim);">Unassigned</span>')}
-          ${detail('Due Date', `<span class="${overdue ? 'rdue-over' : ''}">${fmtDue(r.dueDate)}${overdue ? ' — OVERDUE' : ''}</span>`)}
+          ${detail('Due Date', r.dueDate ? `<span class="${overdue ? 'rdue-over' : ''}">${fmtDue(r.dueDate)}${overdue ? ' — OVERDUE' : ''}</span>` : '<span style="color:var(--text-dim);">Not set</span>')}
+          ${r.safetyRisk ? detail('Safety / Op Risk', '<span style="color:var(--red);font-weight:700;">⚠️ Yes — escalated</span>') : ''}
           ${r.partsRequired ? detail('Parts Required', `<span style="white-space:pre-wrap;">${escHtml(r.partsRequired)}</span>`, true) : ''}
           ${st === 'hold' ? detail('Hold Reason', `<b>${escHtml(RW.HOLD_CATEGORIES[r.holdCategory] || 'Other')}</b>${r.holdReason ? ' — ' + escHtml(r.holdReason) : ''}`, true) : ''}
           ${st === 'cancelled' && r.cancelReason ? detail('Cancellation Reason', escHtml(r.cancelReason), true) : ''}
@@ -3828,7 +3885,6 @@ function renderRepairTable() {
             : repairNeedsTask(r) ? detail('Fleet View Task', `<span style="color:var(--amber);font-weight:600;">Not in Fleet View${r.convertedTaskId ? ' (linked task was deleted)' : ''}</span> <button class="ract-btn ract-start" style="margin-left:6px;" onclick="event.stopPropagation();repairCreateTask('${r.id}')">📋 Add to Fleet View</button>`) : ''}
           ${r.completedAt ? detail('Completed', `${fmtDateTime(r.completedAt)}${r.completedBy ? ' · ' + escHtml(r.completedBy) : ''}`) : ''}
           ${r.closedAt ? detail('Closed / Verified', `${fmtDateTime(r.closedAt)}${r.closedBySupervisor ? ' · ' + escHtml(r.closedBySupervisor) : ''}`) : ''}
-          <div class="rdl-item" style="grid-column:1/-1;">${renderRepairLinksBar(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;" id="rphotos-${r.id}"></div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderRepairNotesBlock(r)}</div>
           <div class="rdl-item" style="grid-column:1/-1;">${renderStatusUpdatesBlock(r)}</div>
@@ -3837,6 +3893,76 @@ function renderRepairTable() {
       </td>
     </tr>`;
   }).join('');
+}
+
+// ── ⋯ menus (row actions and page header) ──────────────
+let _rqMenu = null;
+function _closeRqMenu() { if (_rqMenu) { _rqMenu.remove(); _rqMenu = null; } }
+document.addEventListener('click', e => { if (_rqMenu && !_rqMenu.contains(e.target)) _closeRqMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') _closeRqMenu(); });
+window.addEventListener('resize', _closeRqMenu);
+document.addEventListener('scroll', _closeRqMenu, true);
+
+// items: [{ label, onClick, hint?, danger? } | '-' (separator) | { heading }]
+function _openRqMenu(anchor, items) {
+  _closeRqMenu();
+  const m = document.createElement('div');
+  m.className = 'rq-menu'; m.setAttribute('role', 'menu');
+  items.forEach(it => {
+    if (it === '-') { m.insertAdjacentHTML('beforeend', '<div class="rq-menu-sep"></div>'); return; }
+    if (it.heading) { m.insertAdjacentHTML('beforeend', '<div class="rq-menu-head">' + escHtml(it.heading) + '</div>'); return; }
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    b.className = 'rq-menu-item' + (it.danger ? ' rq-danger' : '');
+    b.innerHTML = escHtml(it.label) + (it.hint ? '<span class="rq-menu-hint">' + escHtml(it.hint) + '</span>' : '');
+    b.onclick = e => { e.stopPropagation(); _closeRqMenu(); it.onClick(); };
+    m.appendChild(b);
+  });
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  let left = Math.min(window.innerWidth - mw - 8, r.right - mw);
+  let top = r.bottom + 4;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+  m.style.left = Math.max(8, left) + 'px'; m.style.top = top + 'px';
+  _rqMenu = m;
+  const first = m.querySelector('.rq-menu-item'); if (first) first.focus();
+}
+
+function openRepairRowMenu(anchor, id) {
+  const r = getRepair(id); if (!r) return;
+  const st = repairStatus(r);
+  const primary = RW.allowedTargets(st).find(t => t.primary);
+  const shownAsMain = repairNeedsTask(r) && st !== 'completed' ? 'notask' : primary && primary.to;
+  const items = [];
+  if (RW.isOpen(st)) items.push({ label: '✎ Edit / Reassign', onClick: () => openRepairEditModal(id) });
+  if (shownAsMain === 'notask' && primary) items.push({ label: RW.STATUS_META[primary.to].icon + ' ' + primary.label, onClick: () => repairDoAction(id, primary.to) });
+  if (repairNeedsTask(r) && shownAsMain !== 'notask') items.push({ label: '📋 Add to Fleet View', onClick: () => repairCreateTask(id) });
+  const others = RW.allowedTargets(st).filter(t => !t.primary);
+  if (others.length) {
+    items.push('-', { heading: 'Change status' });
+    others.forEach(t => items.push({ label: t.label, hint: t.reason ? 'reason needed' : '', danger: t.to === 'cancelled', onClick: () => repairDoAction(id, t.to) }));
+  }
+  items.push('-');
+  if (!RW.isOpen(st)) items.push({ label: r.archived ? '↩ Unarchive' : '🗂 Archive', onClick: () => repairSetArchived(id, !r.archived) });
+  items.push({ label: '🖨 Print service ticket', onClick: () => printRepairTicket(id) });
+  items.push({ label: '🔗 Copy office link', onClick: () => copyRepairLink(id, 'office') });
+  items.push({ label: '🚢 Copy vessel link', onClick: () => copyRepairLink(id, 'vessel') });
+  _openRqMenu(anchor, items);
+}
+
+function openRepairHeaderMenu(anchor) {
+  _openRqMenu(anchor, [
+    { label: '🚢 Copy vessel portal link', onClick: copyVesselPortalLink },
+    { label: '📷 Photo storage', onClick: openPhotoStorageModal }
+  ]);
+}
+
+function copyVesselPortalLink() {
+  const url = location.origin + location.pathname.replace(/[^/]*$/, '') + 'vesselrepair.html';
+  const done = () => showRepairToast('🔗 Vessel portal link copied — send it to the vessels', 'teal');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done).catch(() => window.prompt('Copy this link:', url));
+  else window.prompt('Copy this link:', url);
 }
 
 // ── Audit trail (append-only history) ─────────────────
@@ -4038,6 +4164,8 @@ function toggleRepairDetail(id) {
   if (!row) return;
   const willOpen = row.style.display === 'none';
   row.style.display = willOpen ? 'table-row' : 'none';
+  const head = document.getElementById('rrow-' + id);
+  if (head) { head.classList.toggle('rq-open', willOpen); const c = head.querySelector('.rq-caret'); if (c) c.textContent = willOpen ? '▾' : '▸'; }
   if (willOpen) {
     _openRepairDetailIds.add(id);
     renderRepairPhotosInto(id);
@@ -4219,15 +4347,10 @@ function openRepairByRef(ref, opts) {
     return false;
   }
   if (currentView !== 'repairs') switchView('repairs');
-  repairFilter.priority = null;
-  document.querySelectorAll('#repairPriorityPills .repair-pill').forEach(p => p.classList.remove('active'));
+  repairFilter.priority = null; repairFilter.search = '';
+  const se = document.getElementById('repairSearch'); if (se) se.value = '';
   const vf = document.getElementById('repairVesselFilter'); if (vf) vf.value = 'all';
-  const status = r.archived ? 'archived' : 'all';
-  repairFilter.status = status;
-  document.querySelectorAll('#repairStatusPills .repair-pill').forEach(p => {
-    p.classList.remove('active', 'active-all');
-    if ((p.getAttribute('onclick') || '').indexOf("'status','" + status + "'") >= 0) p.classList.add('active');
-  });
+  if (!repairMatchesFilter(r, repairFilter.status)) repairFilter.status = r.archived ? 'archived' : 'all';
   _openRepairDetailIds.add(r.id);
   _markNotesSeen(r.id);
   renderRepairView();
