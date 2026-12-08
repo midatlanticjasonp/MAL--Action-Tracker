@@ -104,6 +104,27 @@ with sync_playwright() as p:
     st = lambda rid: db('fleet_repairs/' + rid + '/status')
     tasks = lambda: (db('vesseltrack/' + ROOM + '/vessels/0/tasks') or [])
 
+    # ── Decluttered layout ──
+    check('layout: no zero-count summary chips', page.locator("#repairKpiStrip .rq-chip b:text-is('0')").count() == 0)
+    check('layout: table fits without sideways scrolling', page.evaluate("(() => { const w = document.querySelector('.rq-table-wrap'); return w.scrollWidth <= w.clientWidth + 1; })()"))
+    page.screenshot(path=OUT + '/13_repairs_clean.png')
+    page.click("#repairKpiStrip .rq-chip[data-filter='pending']"); page.wait_for_timeout(200)
+    check('layout: summary chip filters the table', page.input_value('#repairStatusFilter') == 'pending'
+          and page.evaluate("[...document.querySelectorAll('#repairTableBody tr.rq-row .rstat')].every(e => e.textContent.trim() === 'Pending')"))
+    page.click("#repairKpiStrip .rq-chip[data-filter='pending']"); page.wait_for_timeout(200)
+    check('layout: clicking the chip again goes back to open requests', page.input_value('#repairStatusFilter') == 'open')
+    page.fill('#repairSearch', 'winch'); page.wait_for_timeout(400)
+    check('layout: search narrows to matching requests', page.locator('#repairTableBody tr.rq-row').count() == 1 and 'Mooring winch' in page.inner_text('#repairTableBody'))
+    page.click('#repairClearFilters'); page.wait_for_timeout(200)
+    check('layout: clear filters resets search', page.input_value('#repairSearch') == '' and page.locator('#repairTableBody tr.rq-row').count() > 1)
+    page.evaluate("document.getElementById('rrow-r1').querySelector('.rq-more').click()"); page.wait_for_selector('.rq-menu')
+    menu = page.inner_text('.rq-menu')
+    check('layout: ⋯ menu holds the secondary actions', all(x in menu for x in ['Put on Hold', 'Cancel Request', 'Print service ticket', 'Copy office link']))
+    page.keyboard.press('Escape')
+    check('layout: Escape closes the menu', page.locator('.rq-menu').count() == 0)
+    order = page.evaluate("[...document.querySelectorAll('#repairTableBody tr.rq-row')].map(r => r.id)")
+    check('layout: critical request listed first', order and order[0] == 'rrow-r1', order)
+
     # ── Approved before v2 / no task → "Add to Fleet View" ──
     page.wait_for_selector("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')", timeout=3000)
     n_btn = page.locator("tr:has-text('Mooring winch brake') button:has-text('Add to Fleet View')").count()

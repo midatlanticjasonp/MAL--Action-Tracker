@@ -51,6 +51,13 @@ Owner, priority and due date also stay in sync both ways. A task change that wou
 
 **No deletes.** The office can't delete a request, because that would erase its audit trail. Use **More… → Cancel Request** and then **Archive**. Progress notes are *retracted* (shown struck through, with the reason) instead of being deleted.
 
+**Repair Requests page layout.**
+- **Summary line:** clickable counts of what needs attention (Needs review, Approved / in progress, On hold, Awaiting verification, Critical, Out of service, Overdue, Unread messages, Not in Fleet View). Zero counts are hidden, and clicking a count filters the list.
+- **Filter bar:** search, status, vessel and priority.
+- **Sort order:** the most urgent requests come first. That means critical, safety-risk or out-of-service items, then overdue, then needs review, then unread messages, then awaiting verification.
+- **Actions:** each row shows one main action. Everything else (edit/reassign, other status changes, archive, print, copy links) is in the row's **⋯** menu.
+- **Header ⋯ menu:** *Copy vessel portal link* and *Photo storage*.
+
 **Messages.** Each request has a message thread between the office and the vessel, so questions like "port or starboard pump?" get answered inside the app. In the office it's under the request's detail panel; on the vessel it's the **💬 Messages** button on each card in *Track Status*. Unread messages show as badges on both sides, and the office also gets a toast, a 💬 marker on the Repair Requests tab, an *Unread* filter and an *Unread Vessel Messages* count. Messages can't be edited or deleted. Vessel messages typed offline are queued and sent on reconnect.
 
 **Direct links.** Every request has its own link:
