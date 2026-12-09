@@ -3664,6 +3664,24 @@ function setRepairPriorityFilter(val) {
   renderRepairFilterState();
   renderRepairTable();
 }
+// ── Sort order (remembered on this computer) ─────────
+const REPAIR_SORT_KEY = 'vt_repair_sort_v1';
+let repairSort = (() => { try { return localStorage.getItem(REPAIR_SORT_KEY) || 'newest'; } catch (e) { return 'newest'; } })();
+function repairSortFn() {
+  const t = r => r.submittedAt || 0;
+  if (repairSort === 'oldest') return (a, b) => t(a) - t(b);
+  if (repairSort === 'urgent') return (a, b) => (repairUrgency(a) - repairUrgency(b)) || (t(b) - t(a));
+  return (a, b) => t(b) - t(a);   // newest first (default)
+}
+function setRepairSort(val) {
+  repairSort = ['newest', 'oldest', 'urgent'].indexOf(val) >= 0 ? val : 'newest';
+  try { localStorage.setItem(REPAIR_SORT_KEY, repairSort); } catch (e) {}
+  renderRepairFilterState();
+  renderRepairTable();
+}
+// Clicking the Age header flips newest ↔ oldest.
+function toggleRepairAgeSort() { setRepairSort(repairSort === 'newest' ? 'oldest' : 'newest'); }
+
 let _repairSearchTimer = null;
 function onRepairSearch(val) {
   clearTimeout(_repairSearchTimer);
@@ -3679,6 +3697,10 @@ function clearRepairFilters() {
 function renderRepairFilterState() {
   const sf = document.getElementById('repairStatusFilter'); if (sf) sf.value = repairFilter.status;
   const pf = document.getElementById('repairPriorityFilter'); if (pf) pf.value = repairFilter.priority || '';
+  const so = document.getElementById('repairSortSelect'); if (so) so.value = repairSort;
+  const arrow = document.getElementById('repairAgeArrow');
+  if (arrow) arrow.textContent = repairSort === 'newest' ? '↓ newest' : repairSort === 'oldest' ? '↑ oldest' : '';
+  const ah = document.getElementById('repairAgeHeader'); if (ah) ah.classList.toggle('rq-sorted', repairSort !== 'urgent');
   const vf = document.getElementById('repairVesselFilter');
   const filtered = repairFilter.status !== 'open' || repairFilter.priority || repairFilter.search || (vf && vf.value !== 'all');
   const clr = document.getElementById('repairClearFilters'); if (clr) clr.style.display = filtered ? '' : 'none';
@@ -3787,7 +3809,7 @@ function renderRepairTable() {
       if (hay.indexOf(q) < 0) return false;
     }
     return true;
-  }).sort((a, b) => (repairUrgency(a) - repairUrgency(b)) || ((b.submittedAt || 0) - (a.submittedAt || 0)));
+  }).sort(repairSortFn());
 
   const countEl = document.getElementById('repairResultCount');
   if (countEl) countEl.textContent = rows.length + (rows.length === 1 ? ' request' : ' requests');

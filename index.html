@@ -339,6 +339,11 @@
         <option value="medium">Medium</option>
         <option value="low">Low</option>
       </select>
+      <select class="form-control rq-select" id="repairSortSelect" onchange="setRepairSort(this.value)" title="Sort order">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="urgent">Most urgent first</option>
+      </select>
       <button class="rq-clear" id="repairClearFilters" onclick="clearRepairFilters()" style="display:none;">Clear filters</button>
       <span class="rq-count" id="repairResultCount"></span>
     </div>
@@ -353,7 +358,7 @@
             <th style="width:140px;">Vessel</th>
             <th style="width:110px;">Priority</th>
             <th style="width:160px;">Owner / Due</th>
-            <th style="width:120px;">Age</th>
+            <th style="width:120px;" class="rq-sortable" id="repairAgeHeader" onclick="toggleRepairAgeSort()" title="Sort by date submitted">Age <span class="rq-sort-arrow" id="repairAgeArrow"></span></th>
             <th style="width:150px;">Status</th>
             <th style="width:190px;text-align:right;">Actions</th>
           </tr>

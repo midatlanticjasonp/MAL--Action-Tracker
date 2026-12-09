@@ -1144,3 +1144,7 @@
 .repair-view .repair-header{margin-bottom:14px;}
 .rq-dept{margin-left:5px;}
 .repair-header-actions .rq-more-btn{min-height:34px;align-self:stretch;}
+.rq-sortable{cursor:pointer;user-select:none;}
+.rq-sortable:hover{color:var(--teal) !important;}
+.rq-sortable.rq-sorted{color:var(--teal) !important;}
+.rq-sort-arrow{font-size:9px;margin-left:3px;letter-spacing:.04em;}

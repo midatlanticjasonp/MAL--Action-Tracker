@@ -54,7 +54,7 @@ Owner, priority and due date also stay in sync both ways. A task change that wou
 **Repair Requests page layout.**
 - **Summary line:** clickable counts of what needs attention (Needs review, Approved / in progress, On hold, Awaiting verification, Critical, Out of service, Overdue, Unread messages, Not in Fleet View). Zero counts are hidden, and clicking a count filters the list.
 - **Filter bar:** search, status, vessel and priority.
-- **Sort order:** the most urgent requests come first. That means critical, safety-risk or out-of-service items, then overdue, then needs review, then unread messages, then awaiting verification.
+- **Sort order:** *Newest first* by default. The sort dropdown also offers *Oldest first* and *Most urgent first*. Most urgent means critical, safety-risk or out-of-service items, then overdue, then needs review, then unread messages, then awaiting verification. Clicking the **Age** column header flips between newest and oldest. Each computer remembers the last choice.
 - **Actions:** each row shows one main action. Everything else (edit/reassign, other status changes, archive, print, copy links) is in the row's **⋯** menu.
 - **Header ⋯ menu:** *Copy vessel portal link* and *Photo storage*.
 
