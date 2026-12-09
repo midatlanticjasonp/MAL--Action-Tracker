@@ -1152,3 +1152,9 @@
 .repair-view .repair-header.rq-topline{align-items:center;margin-bottom:12px;}
 .rq-topline .rq-summary{flex:1;min-width:0;margin:0;}
 .rq-topline .repair-header-actions{flex:none;}
+
+/* Repair Requests: the table fills the rest of the window (no fixed max-height) */
+#repairView .rq-topline,#repairView .rq-filters{flex:none;}
+#repairView .rq-table-wrap{flex:1 1 auto;min-height:260px;max-height:none;overflow:auto;}
+#repairView .rq-table thead th{position:sticky;top:0;z-index:2;background:var(--surface);box-shadow:inset 0 -2px 0 var(--border-hi);}
+@media (max-width:760px){#repairView .rq-table-wrap{flex:none;max-height:none;}}
