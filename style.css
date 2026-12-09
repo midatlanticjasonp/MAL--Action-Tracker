@@ -1148,3 +1148,7 @@
 .rq-sortable:hover{color:var(--teal) !important;}
 .rq-sortable.rq-sorted{color:var(--teal) !important;}
 .rq-sort-arrow{font-size:9px;margin-left:3px;letter-spacing:.04em;}
+/* Repair Requests: no page title — summary counts and actions share the top line */
+.repair-view .repair-header.rq-topline{align-items:center;margin-bottom:12px;}
+.rq-topline .rq-summary{flex:1;min-width:0;margin:0;}
+.rq-topline .repair-header-actions{flex:none;}
