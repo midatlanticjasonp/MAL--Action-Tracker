@@ -281,12 +281,10 @@
 
 <!-- ═══ REPAIR REQUESTS VIEW ═══ -->
 <div id="repairView" style="display:none;flex:1;flex-direction:column;overflow-y:auto;min-height:0;background:var(--bg);">
-  <div class="repair-view" style="flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:24px 28px;background:var(--bg);">
-    <div class="repair-header">
-      <div class="repair-header-left">
-        <h1>🛠️ Repair Requests</h1>
-        <p id="repairHeaderSub">Live repair &amp; maintenance submissions from vessel officers</p>
-      </div>
+  <div class="repair-view" style="flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:16px 28px 24px;background:var(--bg);">
+    <!-- Top line: what needs attention (click to filter) + page actions -->
+    <div class="repair-header rq-topline">
+      <div class="rq-summary" id="repairKpiStrip"></div>
       <div class="repair-header-actions">
         <button class="btn btn-ghost" onclick="generateRepairReport()">
           <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>Generate Report
@@ -297,9 +295,6 @@
         <button class="btn btn-ghost rq-more-btn" id="repairHeaderMore" onclick="openRepairHeaderMenu(this)" title="More" aria-haspopup="menu">⋯</button>
       </div>
     </div>
-
-    <!-- Summary: what needs attention (click to filter) -->
-    <div class="rq-summary" id="repairKpiStrip"></div>
 
     <!-- Filter Bar -->
     <div class="rq-filters">
